@@ -18,6 +18,20 @@ try {
   assert.equal(identity.demo, true, "Refusing to test live payment mode");
   assert.equal(identity.preview, preview);
   page.setDefaultTimeout(10000);
+  await page.locator(".intro").waitFor();
+  for (const width of [320, 390, 640, 768, 820, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      "home overflow " + width,
+    );
+  }
+  const first = await page.locator(".paper h2").innerText();
+  await button("Next").click();
+  assert.notEqual(await page.locator(".paper h2").innerText(), first);
+  await page.locator(".actions .primary").click();
   for (const width of [320, 390, 430, 768, 820, 1220, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.locator("form").waitFor();
@@ -61,6 +75,9 @@ try {
   });
   await other.goto(link);
   await other.locator("article").waitFor();
+  assert.equal(await other.locator("h1.question").innerText(), prompt);
+  assert.equal(await other.locator(".funding-note").count(), 0);
+  if (!preview) assert.equal(await page.locator(".funding-note").count(), 1);
   const reply = { version: 1, question: "Follow up" };
   const post = (p, origin = baseURL) =>
     p.request.post(path, { headers: { origin }, data: reply });
@@ -111,6 +128,34 @@ try {
   await page.close();
   await other.locator(".receipt").nth(2).waitFor();
   assert.equal((await (await other.request.get(path)).json()).turns.length, 3);
+  if (!preview) {
+    const payer = "p" + Date.now();
+    await other.goto("/api/login?next=/account&as=" + payer);
+    await other.getByRole("button", { name: "Add demo credit" }).click();
+    await other.getByText("Credit added.", { exact: false }).waitFor();
+    await other.locator(".dashboard .success a").click();
+    await other.locator("#prompt").fill("Testing a prepaid thread");
+    await other.locator("#handle").fill("@invitee");
+    await other.getByRole("button", { name: "Review sponsorship" }).click();
+    await other.getByRole("button", { name: "Use $1.10 credit" }).click();
+    await other.locator(".receipt").waitFor();
+    await other.locator(".funding-note a").click();
+    await other.locator(".record").waitFor();
+    assert.equal(await other.locator(".balance-box h2").innerText(), "$8.90");
+    assert.equal(
+      await other.locator(".record h3").innerText(),
+      "Testing a prepaid thread",
+    );
+    for (const width of [320, 390, 640, 820, 1200]) {
+      await other.setViewportSize({ width, height: 900 });
+      assert.ok(
+        await other.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+        "account overflow " + width,
+      );
+    }
+  }
   assert.deepEqual(errors, []);
   console.log(
     "PASS: responsive form, budget, public reads, identity, message audit, CSRF and concurrent writes.",

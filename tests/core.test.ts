@@ -38,7 +38,7 @@ test("real AI SDK routes only public messages via the pinned provider for every 
         },
       ) => {
         assert.equal(id, model.id);
-        assert.equal(options.gateway.id, "trusted-ai-answers");
+        assert.equal(options.gateway.id, "ask-in-public");
         assert.equal(
           options.extraHeaders["cf-aig-allowed-providers"],
           model.route,

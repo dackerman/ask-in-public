@@ -151,7 +151,7 @@ export function Info({
     source: "Open source",
     fees: "How pricing works",
     public: "Public by design",
-    account: "Your invitations",
+    account: "Your account",
     demo: "Local demo",
     trust: "No hidden prompts",
   };
@@ -200,6 +200,10 @@ export function Info({
       {panel === "account" && (
         <>
           <p>Signed in as @{me?.user}</p>
+          <a href="/account" className="primary">
+            My sponsorships and credit
+          </a>
+          <b>Your invitations</b>
           {me?.invitations.length ? (
             me.invitations.map((t) => (
               <a className="invite" key={t.id} href={"/t/" + t.id}>
@@ -245,7 +249,9 @@ export function Info({
                 We add 5% for Cloudflare credits, rounded up to the nearest
                 cent, plus 5¢ for hosting and X lookups. We estimate US card
                 processing at 2.9% + 30¢, rounded up. Minimum total is 50¢. Fees
-                may differ from actual costs.
+                may differ from actual costs. With prepaid credit, processing
+                applies once per purchase. Each thread then uses only its AI
+                cap, Cloudflare fee and 5¢ service fee.
               </p>
             </div>
           </section>
@@ -315,12 +321,12 @@ export function Info({
             className="outline"
             target="_blank"
             rel="noreferrer"
-            href="https://github.com/dackerman/trusted-ai-answers"
+            href="https://github.com/dackerman/ask-in-public"
           >
             <CodeXml />
             View on GitHub <ArrowUpRight />
           </a>
-          <a href="/source.zip" download="clearthread.zip" className="primary">
+          <a href="/source.zip" download="askinpublic.zip" className="primary">
             <Download />
             Download source code
           </a>
@@ -341,12 +347,24 @@ export function Header({
       <nav>
         <a className="brand" href="/">
           <img src="/icon.svg" width="36" height="36" alt="" />
-          Clearthread
+          Ask in Public
         </a>
-        <button className="how" onClick={() => show("how")}>
-          <BookOpen />
-          How it works
-        </button>
+        {location.pathname === "/" ? (
+          <a className="how" href="#pricing">
+            Pricing
+          </a>
+        ) : (
+          <button className="how" onClick={() => show("how")}>
+            <BookOpen />
+            How it works
+          </button>
+        )}
+        {!me?.preview && (me?.user || me?.browserHistory) && (
+          <a className="library" href="/account" aria-label="My threads">
+            <BookOpen />
+            My threads
+          </a>
+        )}
         <button className="source" onClick={() => show("source")}>
           <CodeXml />
           Source code
@@ -354,7 +372,7 @@ export function Header({
         {me?.preview ? (
           <a
             className="black"
-            href="https://github.com/dackerman/trusted-ai-answers"
+            href="https://github.com/dackerman/ask-in-public"
             rel="noreferrer"
             target="_blank"
           >

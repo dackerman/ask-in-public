@@ -2,13 +2,13 @@ export const LIMIT = 2000;
 export const handlePattern = /^@?[a-zA-Z0-9_]{1,15}$/;
 
 // Checkout uses integer cents. AI usage uses integer microdollars.
-export function quote(budget: number) {
+export const cardPrice = (subtotal: number) =>
+  Math.max(50, Math.ceil(((subtotal + 30) * 1000) / 971));
+export function quote(budget: number, credit = false) {
   const service = 5;
   const gatewayFee = Math.ceil(budget / 20);
-  const total = Math.max(
-    50,
-    Math.ceil(((budget + service + gatewayFee + 30) * 1000) / 971),
-  );
+  const subtotal = budget + service + gatewayFee;
+  const total = credit ? subtotal : cardPrice(subtotal);
   return {
     service,
     gatewayFee,
@@ -56,7 +56,8 @@ export type Thread = {
   prompt: string;
   model: string;
   budget: number;
-  total: number;
+  total?: number;
+  funding?: "credit" | "card";
   paid: number;
   spent: number;
   turns: Turn[];
@@ -69,6 +70,8 @@ export type Identity = {
   preview: boolean;
   demo: boolean;
   user: string | null;
+  balance: number;
+  browserHistory: boolean;
   invitations: Pick<Thread, "id" | "prompt" | "handle">[];
 };
 export function history(turns: Turn[], question: string) {
@@ -80,3 +83,20 @@ export function history(turns: Turn[], question: string) {
     { role: "user" as const, content: question },
   ];
 }
+
+export type Account = {
+  balance: number;
+  deposits: { id: string; paid: number; credits: number; total: number }[];
+  threads: Pick<
+    Thread,
+    | "id"
+    | "prompt"
+    | "handle"
+    | "paid"
+    | "model"
+    | "budget"
+    | "spent"
+    | "total"
+    | "funding"
+  >[];
+};

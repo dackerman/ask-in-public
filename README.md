@@ -1,10 +1,18 @@
-# Clearthread
+# Ask in Public
 
 A sponsor writes an opening prompt, chooses a model and a recipient on X, and prepays for a public AI conversation. The sponsor shares the link. Anyone can read, inspect the AI input or download the source. Only the invited account can send follow-ups.
 
-[Open Clearthread](https://trusted-ai-answers.dack2.workers.dev) · [Review the source](https://github.com/dackerman/trusted-ai-answers)
+[Open Ask in Public](https://askinpublic.com) · [Review the source](https://github.com/dackerman/ask-in-public)
 
-The hosted service uses Stripe for one-time payments, X for recipient verification and Cloudflare AI Gateway for model access. Review the total before paying. The opening prompt, recipient handle and conversation become public after payment. Keep private information out of the thread. For a simulated checkout, run the local demo below.
+The hosted service uses Stripe for one-off payments and prepaid credit, X for recipient and sponsor sign-in, and Cloudflare AI Gateway for model access. Review the total before paying. The opening prompt, recipient handle and conversation become public after payment. Keep private information out of the thread. For a simulated checkout, run the local demo below.
+
+## Sponsor a conversation
+
+1. [Write a starting prompt](https://askinpublic.com/sponsor), choose a model, enter an X handle and set a maximum AI spend for that conversation. Review the fees before committing.
+2. Pay once by card or [sign in and buy credit](https://askinpublic.com/account). Only the invited X account can continue the conversation. Send your guest the archive link yourself.
+3. The opening question is the archive title. Anyone can watch answers stream in, read the complete exchange and inspect each model request. Sponsors can see the purchase price and link back to their other threads.
+
+Signed-in purchases belong to the immutable X account ID. The private dashboard lists paid prompts, caps, actual usage, purchase prices and top-ups. A signed-out card purchase uses a separate browser receipt cookie, valid for 90 days from the most recent signed-out checkout. It grants no spending or reply rights. Purchases from before sponsor tracking stay public without being attributed to a sponsor.
 
 ## Try it locally
 
@@ -15,7 +23,7 @@ npm ci
 npm run dev
 ```
 
-Open the loopback URL printed by Vite. Leave `.dev.vars` absent. Missing-secret warnings are expected in demo mode. Try an example, enter an X handle, review and create the demo thread. Select **Try as @username** to test the invited guest. This mode simulates X, Stripe and the model, including usage. D1, access checks, the budget ledger and the UI run locally. Keep the dev server on loopback.
+Open the loopback URL printed by Vite. Leave `.dev.vars` absent. Missing-secret warnings are expected in demo mode. Open **Sponsor a thread**, try an example, enter an X handle, review and create the demo thread. Select **Try as @username** to test the invited guest. This mode simulates X, Stripe and the model, including usage. D1, access checks, the budget ledger and the UI run locally. Keep the dev server on loopback.
 
 ```sh
 npm test
@@ -65,6 +73,12 @@ The [server allowlist](shared/models.ts) includes current flagship reasoning fam
 
 Select the AI model in Summary. The server validates it before checkout, records it with the invoice and rejects unsupported IDs. A follow-up can only use the model saved in D1. AI Gateway performs protocol conversion. Visible request details show the application's input to AI SDK and the provider restriction. They do not expose provider-side processing. Charging uses the published rates and returned token counts, including reported reasoning. The operator absorbs any additional charges such as cache writes.
 
+## Credit ledger
+
+Signed-in sponsors can purchase $5, $10, $25 or $50 in service credit. The card fee applies at purchase time. A $10 top-up costs $10.61. Funding a thread with a $1 AI cap takes $1.10 from that balance, leaving $8.90 available for other threads. Unspent allocations remain on the thread. Credit cannot be cashed out or transferred to another account.
+
+A cleared deposit is counted once by its unique Checkout session. The available amount is the sum of paid deposits minus funded credit allocations. The conditional insert in `worker/payment.ts` checks this balance and reserves the entire allocation in a single SQL statement. An allocation ID scoped to the sponsor deduplicates retries. The private APIs derive ownership from the session or browser receipt. They never accept an account ID as authority.
+
 ## Cost model
 
 Budgets are USD 0.10–25.00. The checkout price adds the Cloudflare 5% credit purchase fee rounded up to cents and 5¢ for hosting and X access, then grosses up for an estimated US domestic card fee of 2.9% plus 30¢. Round up to cents with a 50¢ floor. A $1 budget costs $1.45. The service amount is a flat estimate. Review actual processor terms, international fees, tax, lookup volume and hosting costs before launch. No recurring billing or automatic top-ups.
@@ -89,12 +103,12 @@ To test a preview you control, set `TEST_PREVIEW=1` and `TEST_URL` to the deploy
 
 ## Deploy on Cloudflare
 
-Use an account with Workers, static assets and D1. Stage with Stripe test credentials and separate provider projects first. Pick one canonical HTTPS origin. The Worker refuses live requests on other origins or with missing credentials. The local demo switch is compiled off in production.
+Use an account with Workers, static assets and D1. Stage with Stripe test credentials and separate provider projects first. Pick one canonical HTTPS origin. Alternate page hosts redirect to ORIGIN. Live API requests require the configured origin and credentials. The Stripe webhook uses its own signature check on all bound hosts. The local demo switch is compiled off in production.
 
-1. Authenticate with `npx cf auth login`. Create the database and apply the migration once per environment.
+1. Authenticate with `npx cf auth login`. Create the database and apply all migrations in each environment.
 
    ```sh
-   npx cf d1 create --name trusted-answers
+   npx cf d1 create --name ask-in-public
    npx cf d1 migrations apply YOUR_DATABASE_UUID
    ```
 
@@ -103,7 +117,7 @@ Use an account with Workers, static assets and D1. Stage with Stripe test creden
 2. Configure a [confidential X web client](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code). Enable OAuth 2.0 read access with tweet.read and users.read, and register exactly `https://YOUR_HOST/api/callback`. Provision app access to user lookup and obtain a bearer token. Create the dedicated authenticated gateway once and load [Unified Billing credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) before taking payments. No direct model API keys or Google Cloud project are needed.
 
    ```sh
-   npx cf ai-gateway gateways create --id trusted-ai-answers --authentication --no-byok-only --no-collect-logs --cache-ttl 0 --workers-ai-billing-mode unified --retry-max-attempts 1 --cache-invalidate-on-update --rate-limiting-interval 60 --rate-limiting-limit 60
+   npx cf ai-gateway gateways create --id ask-in-public --authentication --no-byok-only --no-collect-logs --cache-ttl 0 --workers-ai-billing-mode unified --retry-max-attempts 1 --cache-invalidate-on-update --rate-limiting-interval 60 --rate-limiting-limit 60
    ```
 
    Keep stored provider keys off this gateway. Recheck the provider routes and rates with `npx cf ai-gateway models list --search MODEL_NAME`. Confirm available credit and test each model before enabling live checkout. The service cannot guarantee a sufficient Cloudflare balance or provider access at payment time.
@@ -112,10 +126,10 @@ Use an account with Workers, static assets and D1. Stage with Stripe test creden
 
    With a Stripe test key in a deployed build, visitors get the simulated preview. To exercise test Checkout with real provider credits, set `TEST_ACCESS_HASH` at build time to the base64url SHA-256 digest of a random 32-byte operator token. Send the original token as `X-Test-Access` only to your own Worker API. Stripe sends its normal signed webhook. Keep test data separate from paid data and disable the test endpoint before reusing the same URL for live payments. The header has no effect with live keys.
 
-4. Copy `.dev.vars.example` to `.env.deploy` and fill all six fields. ORIGIN must include https and no trailing slash or path. Keep that file private. Review the dry run before deployment.
+4. Copy `.dev.vars.example` to `.env.deploy` and fill all six fields. ORIGIN must include https and no trailing slash or path. Keep that file private. SITE_DOMAIN binds both the apex and www. Omit it for workers.dev only. WORKER_NAME overrides the default ask-in-public deployment name. Review the dry run before deployment.
 
    ```sh
-   D1_DATABASE_ID=YOUR_DATABASE_UUID npm run build
+   SITE_DOMAIN=YOUR_HOST D1_DATABASE_ID=YOUR_DATABASE_UUID npm run build
    npx cf deploy --prebuilt --dry-run --secrets-file .env.deploy
    npx cf deploy --prebuilt --secrets-file .env.deploy
    ```

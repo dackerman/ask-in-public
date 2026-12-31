@@ -116,7 +116,7 @@ export function modelById(id: string) {
   return models.find((model) => model.id === id);
 }
 export const gateway = {
-  id: "trusted-ai-answers",
+  id: "ask-in-public",
   skipCache: true,
   collectLog: false,
   retries: { maxAttempts: 1 },

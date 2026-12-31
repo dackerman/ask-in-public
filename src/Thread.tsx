@@ -73,11 +73,6 @@ export default function ThreadView({
   useEffect(() => {
     const paid = new URLSearchParams(location.search).has("funded");
     if (paid) {
-      try {
-        sessionStorage.removeItem("sponsor-draft");
-      } catch {
-        /* Storage can be disabled. */
-      }
       window.history.replaceState(null, "", location.pathname);
     }
     let stopped = false,
@@ -165,9 +160,24 @@ export default function ThreadView({
         setThread((current) =>
           current && current.turns.length > seen ? current : next,
         );
-        setFunded(paid);
+        const purchase = paid && (next.total !== undefined || next.demo);
+        setFunded(purchase);
+        if (purchase) {
+          try {
+            const draft = JSON.parse(
+              sessionStorage.getItem("sponsor-draft") ?? "{}",
+            );
+            if (
+              draft.prompt?.trim() === next.prompt &&
+              draft.handle?.toLowerCase() === next.handle.toLowerCase()
+            )
+              sessionStorage.removeItem("sponsor-draft");
+          } catch {
+            /* Browser storage is optional. */
+          }
+        }
         setWaiting(false);
-        document.title = "Public thread for @" + next.handle + " · Clearthread";
+        document.title = next.prompt.slice(0, 90) + " · Ask in Public";
         if (!socket && !reconnect) subscribe();
         // Reconcile a missed end event or a connection interrupted mid-stream.
         if (next.busy || socket?.readyState !== WebSocket.OPEN || starting) {
@@ -298,9 +308,9 @@ export default function ThreadView({
   return (
     <main className="thread">
       <div className="row toolbar">
-        <a href="/">
+        <a href={t.total !== undefined ? "/account" : "/sponsor"}>
           <ArrowLeft />
-          New sponsorship
+          {t.total !== undefined ? "My threads" : "Sponsor a thread"}
         </a>
         <div className="watch">
           <span className={connected ? "online" : "offline"} role="status">
@@ -309,27 +319,24 @@ export default function ThreadView({
           <CopyButton value={link} />
         </div>
       </div>
-      <div className="card">
-        <div className="row title">
-          <h2>Thread for @{t.handle}</h2>
-          <span>
-            <Globe2 />
-            Public
-          </span>
+      <div className="archive">
+        <div className="mast">
+          <div className="kicker">
+            <Globe2 /> Public conversation <span>·</span>{" "}
+            <time dateTime={new Date(t.paid * 1000).toISOString()}>
+              {new Date(t.paid * 1000).toLocaleDateString(undefined, {
+                dateStyle: "medium",
+              })}
+            </time>
+          </div>
+          <h1 className={"question" + (t.prompt.length > 220 ? " long" : "")}>
+            {t.prompt}
+          </h1>
+          <div className="byline">
+            For <b>@{t.handle}</b> <span>·</span> {modelName} <span>·</span>{" "}
+            {t.turns.length} {t.turns.length === 1 ? "answer" : "answers"}
+          </div>
         </div>
-        <div className="row budget">
-          <span>
-            {modelName} · {money(t.budget)} funded
-          </span>
-          <button className="link" onClick={() => show("fees")}>
-            {precise(t.budget * 10000 - t.spent)} left
-          </button>
-        </div>
-        <progress
-          max={t.budget * 10000}
-          value={t.budget * 10000 - t.spent}
-          aria-label="Remaining AI budget"
-        />
         {t.demo && (
           <div className="notice">
             {preview
@@ -362,13 +369,15 @@ export default function ThreadView({
             key={i}
             ref={!pending && i === t.turns.length - 1 ? latest : null}
           >
-            <div className="speaker">
-              <UserRound />
-              {i
-                ? (preview ? "Simulated guest · @" : "@") + t.handle
-                : "Sponsor’s opening prompt"}
-            </div>
-            <p className="question">{item.question}</p>
+            {i > 0 && (
+              <>
+                <div className="speaker">
+                  <UserRound />
+                  {(preview ? "Simulated guest · @" : "@") + t.handle}
+                </div>
+                <h2 className="question">{item.question}</h2>
+              </>
+            )}
             <div className="speaker">
               <ModelIcon company={model?.company ?? "AI"} />
               {preview ? "Simulated reply" : modelName}
@@ -381,19 +390,19 @@ export default function ThreadView({
             )}
             <button className="receipt" onClick={() => setDetails(i)}>
               <CodeXml />
-              View request · {precise(item.cost)}
+              View request
             </button>
           </div>
         ))}
         {(pending || !t.turns.length) && (
           <div className="exchange" ref={latest}>
-            {incoming && (
+            {t.turns.length > 0 && incoming && (
               <>
                 <div className="speaker">
                   <UserRound />
                   {t.turns.length ? "@" + t.handle : "Sponsor’s opening prompt"}
                 </div>
-                <p className="question">{incoming}</p>
+                <h2 className="question">{incoming}</h2>
               </>
             )}
             <div className="speaker">
@@ -424,6 +433,24 @@ export default function ThreadView({
                   : "The invited account can sign in to retry."}
               </p>
             )}
+          </div>
+        )}
+        {(t.total !== undefined || t.canReply) && (
+          <div className="funding-note">
+            {t.total !== undefined && (
+              <a href="/account">
+                You sponsored this thread · {money(t.total)}{" "}
+                {t.funding === "credit" ? "from credit" : "paid"}
+              </a>
+            )}
+            <button className="link" onClick={() => show("fees")}>
+              {precise(t.spent)} of {money(t.budget)} AI cap used
+            </button>
+            <progress
+              max={t.budget * 10000}
+              value={t.spent}
+              aria-label="AI usage"
+            />
           </div>
         )}
         <div className="compose">

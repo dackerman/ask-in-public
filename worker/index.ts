@@ -1,13 +1,25 @@
 import { z } from "zod";
-import { auth, previewSession, viewer } from "./auth.ts";
+import { auth, previewSession, receipt, viewer } from "./auth.ts";
 import { body, hash, Problem, requireThat } from "./lib.ts";
-import { checkout, webhook } from "./payment.ts";
+import { account, balance } from "./account.ts";
+import { checkout, topup, webhook } from "./payment.ts";
 import { append, find, present } from "./threads.ts";
 
 async function route(req: Request, env: Env, ctx: ExecutionContext) {
   const url = new URL(req.url),
     path = url.pathname,
     post = req.method === "POST";
+  const webhookPost = post && path === "/api/webhook";
+  if (
+    env.ORIGIN &&
+    env.ORIGIN !== url.origin &&
+    !webhookPost &&
+    (req.method === "GET" || req.method === "HEAD") &&
+    !path.startsWith("/api/")
+  ) {
+    return Response.redirect(env.ORIGIN + path + url.search, 302);
+  }
+  if (!path.startsWith("/api/")) return env.ASSETS.fetch(req);
   let preview = env.PUBLIC_PREVIEW === "1";
   // A test card must never let a visitor spend real X or AI credits.
   // The Stripe webhook uses its own signature instead of the operator token.
@@ -38,7 +50,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
       503,
       "This server still needs its provider credentials.",
     );
-    requireThat(env.ORIGIN === url.origin, 403, "Wrong origin.");
+    requireThat(webhookPost || env.ORIGIN === url.origin, 403, "Wrong origin.");
   }
   if (post && path === "/api/webhook" && !demo) return webhook(req, env, ctx);
   requireThat(
@@ -56,9 +68,16 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
   }
   const res = preview ? undefined : await auth(req, env, demo, url);
   if (res) return res;
-  if (post && path === "/api/checkout")
-    return checkout(req, env, demo, preview, ctx);
   const user = preview ? null : await viewer(req, env, demo);
+  if (post && path === "/api/checkout")
+    return checkout(req, env, demo, preview, ctx, user?.uid, user?.handle);
+  if (post && path === "/api/topup")
+    return topup(req, env, demo, user?.uid, user?.handle);
+  const browser = preview ? undefined : (await receipt(req, demo))?.id;
+  if (req.method === "GET" && path === "/api/account") {
+    requireThat(user || browser, 401, "Sign in to see your sponsorships.");
+    return account(env, demo, user?.uid, browser);
+  }
   if (req.method === "GET" && path === "/api/me") {
     const invitations = user
       ? (
@@ -74,6 +93,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
       preview,
       user: user?.handle ?? null,
       invitations,
+      balance: user ? await balance(env, user.uid, demo) : 0,
+      browserHistory: !!browser,
     });
   }
   const stream = path.match(
@@ -111,9 +132,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
         .safeParse(await body(req));
       requireThat(input.success, 400, "Invalid reply.");
       await append(ctx, env, row, uid, input.data.version, input.data.question);
-      return Response.json(present(await find(env, id, demo), uid));
+      return Response.json(present(await find(env, id, demo), uid, browser));
     }
-    if (req.method === "GET") return Response.json(present(row, uid));
+    if (req.method === "GET") return Response.json(present(row, uid, browser));
   }
   throw new Problem(404, "Page not found.");
 }

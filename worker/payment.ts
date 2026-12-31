@@ -1,15 +1,26 @@
 import Stripe from "stripe";
 import { z } from "zod";
-import { handlePattern, LIMIT, quote } from "../shared/thread.ts";
+import {
+  cardPrice,
+  handlePattern,
+  LIMIT,
+  money,
+  quote,
+} from "../shared/thread.ts";
 import { defaultModel, modelById } from "../shared/models.ts";
-import { lookup, previewSession } from "./auth.ts";
+import { lookup, previewSession, receipt } from "./auth.ts";
+import { available, balance, balanceParams } from "./account.ts";
+import { allowance } from "./model.ts";
 import { append, find } from "./threads.ts";
 import { body, now, read, requireThat, Problem } from "./lib.ts";
 
 const draft = z.object({
+  expectedUser: z.string().nullable().optional(),
   model: z.string().default(defaultModel.id),
   handle: z.string().trim().regex(handlePattern),
   prompt: z.string().trim().min(1).max(LIMIT),
+  funding: z.enum(["card", "credit"]).default("card"),
+  allocation: z.string().uuid().optional(),
   budget: z.number().int().min(10).max(2500),
 });
 const stripe = (env: Env) =>
@@ -28,12 +39,104 @@ function liveMode(env: Env) {
   return /^(sk|rk)_live_/.test(key);
 }
 
+async function paymentLink(
+  env: Env,
+  id: string,
+  total: number,
+  name: string,
+  description: string,
+  deposit = false,
+) {
+  const live = liveMode(env);
+  const session = await stripe(env).checkout.sessions.create(
+    {
+      mode: "payment",
+      allowed_payment_method_types: ["card"],
+      metadata: deposit ? { deposit: id } : { thread: id },
+      line_items: [
+        {
+          quantity: 1,
+          price_data: {
+            currency: "usd",
+            unit_amount: total,
+            product_data: { name, description },
+          },
+        },
+      ],
+      success_url:
+        env.ORIGIN +
+        (deposit ? "/account?deposit=" + id : "/t/" + id + "?funded=1"),
+      cancel_url:
+        env.ORIGIN + (deposit ? "/account" : "/sponsor") + "?cancelled=1",
+    },
+    { idempotencyKey: id },
+  );
+  requireThat(
+    session.url && session.livemode === live,
+    502,
+    "Could not open Stripe Checkout.",
+  );
+  const update = await env.DB.prepare(
+    deposit
+      ? "UPDATE deposits SET checkout=? WHERE id=?"
+      : "UPDATE threads SET checkout=? WHERE id=?",
+  )
+    .bind(session.id, id)
+    .run();
+  requireThat(update.meta.changes === 1, 503, "Unable to save checkout.");
+  return session.url;
+}
+
+export async function topup(
+  req: Request,
+  env: Env,
+  demo: boolean,
+  uid?: string,
+  currentUser?: string,
+) {
+  requireThat(uid, 401, "Sign in with X to add credit.");
+  const input = z
+    .object({
+      expectedUser: z.string().optional(),
+      credits: z.number().int().min(500).max(5000),
+    })
+    .safeParse(await body(req));
+  requireThat(input.success, 400, "Choose $5 to $50 in credit.");
+  requireThat(
+    input.data.expectedUser === undefined ||
+      input.data.expectedUser === (currentUser ?? null),
+    409,
+    "Your signed-in account changed. Refresh before continuing.",
+  );
+  const { credits } = input.data;
+  const total = cardPrice(credits),
+    id = crypto.randomUUID();
+  await env.DB.prepare(
+    "INSERT INTO deposits(id,sponsor,credits,total,demo,created,paid) VALUES(?,?,?,?,?,?,?)",
+  )
+    .bind(id, uid, credits, total, Number(demo), now(), demo ? now() : null)
+    .run();
+  const url = demo
+    ? "/account?deposit=" + id
+    : await paymentLink(
+        env,
+        id,
+        total,
+        money(credits) + " in Ask in Public credit",
+        "For sponsoring public AI conversations on this account. Includes card processing. No automatic reloads.",
+        true,
+      );
+  return Response.json({ url });
+}
+
 export async function checkout(
   req: Request,
   env: Env,
   demo: boolean,
   preview: boolean,
   ctx: ExecutionContext,
+  uid?: string,
+  currentUser?: string,
 ) {
   const input = draft.safeParse(await body(req));
   requireThat(
@@ -41,15 +144,50 @@ export async function checkout(
     400,
     "Check your prompt, X username and budget ($0.10–$25).",
   );
+  requireThat(
+    input.data.expectedUser === undefined ||
+      input.data.expectedUser === (currentUser ?? null),
+    409,
+    "Your signed-in account changed. Refresh before continuing.",
+  );
   const { prompt, handle, budget } = input.data;
   const model = modelById(input.data.model);
   requireThat(model, 400, "Choose a supported model.");
-  const live = !demo && liveMode(env);
+  requireThat(
+    allowance([], prompt, budget * 10000, model) >= 256,
+    400,
+    "Increase the cap or shorten your prompt to leave room for an answer.",
+  );
+  const credit = input.data.funding === "credit";
+  const { total } = quote(budget, credit);
+  const allocation = credit ? input.data.allocation : null;
+  const prior = async () =>
+    env.DB.prepare(
+      "SELECT id FROM threads WHERE sponsor=? AND demo=? AND allocation=?",
+    )
+      .bind(uid ?? null, Number(demo), allocation ?? null)
+      .first<{ id: string }>();
+  const funded = (id: string, cookie?: string) =>
+    Response.json(
+      { url: "/t/" + id + "?funded=1" },
+      cookie ? { headers: { "Set-Cookie": cookie } } : undefined,
+    );
+  if (credit) {
+    requireThat(uid, 401, "Sign in to use credit.");
+    requireThat(allocation, 400, "Missing allocation ID.");
+    const existing = await prior();
+    if (existing) return funded(existing.id);
+    requireThat(
+      (await balance(env, uid, demo)) >= total,
+      402,
+      "Insufficient credit. Add funds or lower your cap.",
+    );
+  }
   const user = await lookup(env, handle.replace(/^@/, ""), demo);
   const sessionPreview = preview ? await previewSession(req) : null;
-  const id = crypto.randomUUID(),
-    { total } = quote(budget);
-  await env.DB.batch([
+  const browser = uid || preview ? undefined : await receipt(req, demo, true);
+  const id = crypto.randomUUID();
+  const results = await env.DB.batch([
     env.DB.prepare("DELETE FROM threads WHERE demo=1 AND created<?").bind(
       now() - 86400,
     ),
@@ -57,7 +195,9 @@ export async function checkout(
       now() - 7 * 86400,
     ),
     env.DB.prepare(
-      "INSERT INTO threads(id,prompt,handle,guest,budget,total,model,demo,created,paid) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      `INSERT INTO threads(id,prompt,handle,guest,budget,total,model,demo,created,paid,sponsor,funding,allocation)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? ` +
+        (credit ? "WHERE " + available + " >= ? ON CONFLICT DO NOTHING" : ""),
     ).bind(
       id,
       prompt,
@@ -68,51 +208,43 @@ export async function checkout(
       model.id,
       Number(demo),
       now(),
-      demo ? now() : null,
+      demo || credit ? now() : null,
+      uid ?? browser?.id ?? null,
+      input.data.funding,
+      allocation ?? null,
+      ...(credit ? [...balanceParams(uid!, demo), total] : []),
     ),
   ]);
-  if (demo) {
-    await append(ctx, env, await find(env, id, true), undefined, 0);
-    return Response.json(
-      { url: "/t/" + id + "?funded=1" },
-      sessionPreview
-        ? { headers: { "Set-Cookie": sessionPreview.cookie } }
-        : undefined,
+  if (!results[2].meta.changes) {
+    const existing = await prior();
+    requireThat(
+      existing,
+      402,
+      "Insufficient credit. Refresh to see your balance.",
     );
+    return funded(existing.id);
   }
-  const session = await stripe(env).checkout.sessions.create(
-    {
-      mode: "payment",
-      allowed_payment_method_types: ["card"],
-      metadata: { thread: id },
-      line_items: [
-        {
-          quantity: 1,
-          price_data: {
-            currency: "usd",
-            unit_amount: total,
-            product_data: {
-              name: "Public " + model.name + " thread for @" + user.handle,
-              description:
-                "Prepaid AI budget plus service and payment fees. The opening prompt and all replies will be public.",
-            },
-          },
-        },
-      ],
-      success_url: env.ORIGIN + "/t/" + id + "?funded=1",
-      cancel_url: env.ORIGIN + "/?cancelled=1",
-    },
-    { idempotencyKey: id },
+  if (demo || credit) {
+    // Once committed, always return the paid archive, even if scheduling
+    // fails. A retry uses this thread's allowance, never a second debit.
+    try {
+      await append(ctx, env, await find(env, id, demo), undefined, 0);
+    } catch {
+      console.error({ event: "opening_failed", id });
+    }
+    return funded(id, sessionPreview?.cookie ?? browser?.cookie);
+  }
+  const url = await paymentLink(
+    env,
+    id,
+    total,
+    "Public " + model.name + " thread for @" + user.handle,
+    "Prepaid AI budget plus service and payment fees. The opening prompt and all replies will be public.",
   );
-  requireThat(
-    session.url && session.livemode === live,
-    502,
-    "Could not open Stripe Checkout.",
+  return Response.json(
+    { url },
+    browser ? { headers: { "Set-Cookie": browser.cookie } } : undefined,
   );
-  await env.DB.prepare("UPDATE threads SET checkout=? WHERE id=?")
-    .bind(session.id, id)
-    .run();
-  return Response.json({ url: session.url });
 }
 
 export async function webhook(req: Request, env: Env, ctx: ExecutionContext) {
@@ -134,13 +266,39 @@ export async function webhook(req: Request, env: Env, ctx: ExecutionContext) {
     event.type === "checkout.session.async_payment_succeeded"
   ) {
     const s = event.data.object;
-    if (s.payment_status === "paid" && s.metadata?.thread) {
+    if (
+      s.payment_status === "paid" &&
+      (s.metadata?.thread || s.metadata?.deposit)
+    ) {
       requireThat(
         event.livemode === liveMode(env) && s.livemode === event.livemode,
         400,
         "Payment mode does not match checkout.",
       );
-      const id = s.metadata.thread;
+      if (s.metadata.deposit) {
+        const deposit = await env.DB.prepare(
+          "SELECT checkout,total FROM deposits WHERE id=? AND demo=0",
+        )
+          .bind(s.metadata.deposit)
+          .first<{ checkout: string; total: number }>();
+        requireThat(
+          deposit &&
+            s.mode === "payment" &&
+            s.currency === "usd" &&
+            deposit.checkout === s.id &&
+            deposit.total === s.amount_total &&
+            !s.metadata.thread,
+          400,
+          "Payment does not match top-up.",
+        );
+        await env.DB.prepare(
+          "UPDATE deposits SET paid=? WHERE id=? AND paid IS NULL",
+        )
+          .bind(now(), s.metadata.deposit)
+          .run();
+        return Response.json({ received: true });
+      }
+      const id = s.metadata.thread!;
       const row = await find(env, id, false);
       requireThat(
         s.mode === "payment" &&

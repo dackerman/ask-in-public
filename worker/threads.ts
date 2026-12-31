@@ -3,6 +3,8 @@ import { LIMIT, type Thread, type Turn } from "../shared/thread.ts";
 import { allowance, answer, type Sink } from "./model.ts";
 import { Problem, requireThat, now } from "./lib.ts";
 type Row = Omit<Thread, "turns" | "busy" | "canReply" | "closed" | "demo"> & {
+  sponsor: string | null;
+  total: number;
   created: number;
   guest: string;
   demo: number;
@@ -40,7 +42,7 @@ function closed(row: Row, turns: Turn[]) {
     return "The remaining budget cannot cover another turn with the full transcript.";
   return null;
 }
-export function present(row: Row, uid?: string): Thread {
+export function present(row: Row, uid?: string, browser?: string): Thread {
   const { id, handle, prompt, model, budget, total, paid, spent, deadline } =
     row;
   requireThat(paid, 404, "Awaiting payment confirmation.");
@@ -51,7 +53,9 @@ export function present(row: Row, uid?: string): Thread {
     prompt,
     model,
     budget,
-    total,
+    ...(row.sponsor && (row.sponsor === uid || row.sponsor === browser)
+      ? { total, funding: row.funding }
+      : {}),
     paid,
     spent,
     turns,

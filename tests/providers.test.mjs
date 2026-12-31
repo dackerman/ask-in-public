@@ -19,6 +19,8 @@ function context(env) {
 function database() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(readFileSync("migrations/0001.sql", "utf8"));
+  sqlite.exec(readFileSync("migrations/0002.sql", "utf8"));
+  sqlite.exec(readFileSync("migrations/0003.sql", "utf8"));
   return {
     prepare(sql) {
       const statement = sqlite.prepare(sql);
@@ -75,6 +77,7 @@ test("signed payment, replay protection, X callback identity and guest spending"
       body: JSON.stringify(data),
     });
   let id,
+    deposit,
     generations = 0;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (String(url) === "https://api.x.com/2/users/by/username/alice")
@@ -85,6 +88,22 @@ test("signed payment, replay protection, X callback identity and guest spending"
       return Response.json({ data: { id: "123", username: "renamed" } });
     if (String(url).includes("api.stripe.com/v1/checkout/sessions")) {
       const data = new URLSearchParams(init.body);
+      if (data.has("metadata[deposit]")) {
+        deposit = data.get("metadata[deposit]");
+        assert.equal(
+          data.get("line_items[0][price_data][unit_amount]"),
+          "1061",
+        );
+        assert.equal(
+          data.get("success_url"),
+          origin + "/account?deposit=" + deposit,
+        );
+        return Response.json({
+          id: "cs_deposit",
+          livemode: false,
+          url: "https://checkout.stripe.com/credit",
+        });
+      }
       id = data.get("metadata[thread]");
       assert.equal(data.get("line_items[0][price_data][unit_amount]"), "145");
       return Response.json({
@@ -162,6 +181,16 @@ test("signed payment, replay protection, X callback identity and guest spending"
   assert.equal(generations, 1);
   const thread = await (await handle(path)).json();
   assert.equal(thread.spent, 440);
+  assert.equal(thread.total, undefined);
+  const receipt = checkout.headers.get("set-cookie").split(";")[0];
+  const get = (url, session) =>
+    handle(url, { headers: { cookie: session } }).then((r) => r.json());
+  assert.equal((await get(path, receipt)).total, 145);
+  assert.equal(
+    (await get("/api/account", receipt)).threads[0].prompt,
+    "Public?",
+  );
+  assert.equal((await handle("/api/account")).status, 401);
   assert.equal(thread.canReply, false);
   assert.ok(!("guest" in thread) && !("checkout" in thread));
   const login = await handle("/api/login?next=/t/" + id);
@@ -182,6 +211,73 @@ test("signed payment, replay protection, X callback identity and guest spending"
   assert.equal(reply.status, 200);
   assert.equal((await reply.json()).spent, 880);
   assert.equal(generations, 2);
+  await t.test(
+    "top-ups require signed matching payment and allocate credit at most once",
+    async () => {
+      assert.equal(
+        (await post("/api/topup", { credits: 1000 }, receipt)).status,
+        401,
+      );
+      assert.equal(
+        (await post("/api/topup", { credits: 1 }, cookie)).status,
+        400,
+      );
+      assert.equal(
+        (await post("/api/topup", { credits: 1000 }, cookie)).status,
+        200,
+      );
+      assert.ok(deposit);
+      const charge = {
+        metadata: { deposit },
+        amount_total: 1061,
+        id: "cs_deposit",
+      };
+      assert.equal((await event({ ...charge, amount_total: 1 })).status, 400);
+      assert.equal((await event({ ...charge, id: "cs_other" })).status, 400);
+      assert.equal(
+        (await event({ ...charge, payment_status: "unpaid" })).status,
+        200,
+      );
+      const account = () => get("/api/account", cookie);
+      assert.equal((await account()).balance, 0);
+      assert.equal((await event(charge)).status, 200);
+      assert.equal((await event(charge)).status, 200);
+      assert.equal((await account()).balance, 1000);
+      const purchase = {
+        funding: "credit",
+        model: "anthropic/claude-opus-5.6",
+        budget: 500,
+        handle: "alice",
+        prompt: "Paid from credit",
+      };
+      const buy = (allocation, session = cookie) =>
+        post("/api/checkout", { ...purchase, allocation }, session);
+      const key = crypto.randomUUID();
+      assert.equal((await buy(key, receipt)).status, 401);
+      const results = await Promise.all([buy(key), buy(crypto.randomUUID())]);
+      assert.deepEqual(results.map((r) => r.status).sort(), [200, 402]);
+      const funded = await account();
+      assert.equal(funded.balance, 470);
+      assert.equal(funded.threads.length, 1);
+      assert.equal(funded.threads[0].total, 530);
+      assert.equal(funded.deposits.length, 1);
+      const retry = await buy(key);
+      assert.equal(retry.status, 200);
+      assert.equal(
+        (await retry.json()).url,
+        "/t/" + funded.threads[0].id + "?funded=1",
+      );
+      assert.equal((await account()).balance, 470);
+      assert.equal((await get("/api/account", receipt)).balance, 0);
+      const publicRow = await get(
+        "/api/threads/" + funded.threads[0].id,
+        receipt,
+      );
+      assert.equal(publicRow.total, undefined);
+      assert.equal(publicRow.funding, undefined);
+      assert.equal(generations, 3);
+    },
+  );
   await post("/api/logout", {}, cookie);
   assert.equal(
     (await post(path, { version: 2, question: "Again?" }, cookie)).status,

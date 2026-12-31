@@ -1,4 +1,11 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import {
+  useRef,
+  lazy,
+  Suspense,
+  useEffect,
+  useState,
+  type FormEvent,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
@@ -32,6 +39,9 @@ import {
 import { models, modelById, defaultModel, type Model } from "../shared/models";
 const ThreadView = lazy(() => import("./Thread"));
 import "./style.css";
+import "./pages.css";
+import { Landing } from "./Landing";
+import { Dashboard } from "./Account";
 
 const questions = [
   "What would it take for nuclear power to become the cheapest source of electricity? Compare the strongest evidence for and against.",
@@ -66,7 +76,32 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
     amount >= 10 &&
     amount <= 2500 &&
     (!!selection || /^\d*\.?\d{0,2}$/.test(custom));
-  const cost = quote(valid ? amount : 0);
+  const [method, selectMethod] = useState<"credit" | "card">();
+  // Preserve an interrupted allocation across refreshes. Editing the draft
+  // starts a different purchase, even if an earlier request was in flight.
+  const allocation = useRef<string>(draft.allocation ?? crypto.randomUUID());
+  const first = useRef(true);
+  const credit =
+    !!me?.user && (method === "credit" || (!method && me.balance > 0));
+  const cost = quote(valid ? amount : 0, credit);
+  const short = credit && cost.total > me!.balance;
+  useEffect(() => {
+    if (!first.current) allocation.current = crypto.randomUUID();
+    first.current = false;
+    try {
+      sessionStorage.setItem(
+        draftKey,
+        JSON.stringify({
+          prompt,
+          handle,
+          selection,
+          custom,
+          model: model.id,
+          allocation: allocation.current,
+        }),
+      );
+    } catch {}
+  }, [prompt, handle, selection, custom, model.id]);
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!prompt.trim()) return setError("Enter a starting prompt.");
@@ -78,29 +113,19 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
     if (!me)
       return setError("The service is unavailable. Refresh and try again.");
     setError("");
+    if (short) return setError("Add credit, lower the cap or choose a card.");
     setReview(true);
   }
   async function pay() {
     setBusy(true);
     try {
-      try {
-        sessionStorage.setItem(
-          draftKey,
-          JSON.stringify({
-            prompt,
-            handle,
-            selection,
-            custom,
-            model: model.id,
-          }),
-        );
-      } catch {
-        /* Storage can be disabled. */
-      }
       const { url } = await request<{ url: string }>("/api/checkout", {
         prompt,
         handle,
         budget: amount,
+        funding: credit ? "credit" : "card",
+        allocation: credit ? allocation.current : undefined,
+        expectedUser: me?.user,
         model: model.id,
       });
       location.assign(url);
@@ -187,7 +212,7 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
             </small>
           </div>
           <fieldset>
-            <legend>Conversation budget</legend>
+            <legend>Maximum AI spend</legend>
             <div className="choices">
               {[50, 100, 300, 500, 0].map((n) => (
                 <button
@@ -215,11 +240,50 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
                 />
               </div>
             )}
-            <small>Used for AI tokens at cost. No automatic top-ups.</small>
+            <small>
+              This cap covers all answers in this thread. No automatic top-ups.
+            </small>
           </fieldset>
         </div>
         <aside className="card summary">
           <h2>Summary</h2>
+          {me && !me.preview && (
+            <div className="payment-choice">
+              {me.user ? (
+                <>
+                  <div className="row">
+                    <b>Pay with</b>
+                    <a className="link" href="/account">
+                      Add credit
+                    </a>
+                  </div>
+                  <div className="choices">
+                    <button
+                      type="button"
+                      aria-pressed={!credit}
+                      onClick={() => selectMethod("card")}
+                    >
+                      Card
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={credit}
+                      onClick={() => selectMethod("credit")}
+                    >
+                      Credit · {money(me.balance)}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <small>
+                  <a className="link" href="/api/login?next=/sponsor">
+                    Sign in with X
+                  </a>{" "}
+                  to save your history and split prepaid credit across threads.
+                </small>
+              )}
+            </div>
+          )}
           <div className="model-summary">
             <div className="row">
               <span>AI model</span>
@@ -263,18 +327,38 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
           </div>
           <hr />
           <div className="row total">
-            <b>Total</b>
+            <b>{credit ? "From credit" : "Total"}</b>
             <b>{valid ? money(cost.total) : "—"}</b>
           </div>
+          {credit && valid && (
+            <small>
+              {short
+                ? "Not enough credit. Lower the cap or switch to card."
+                : money(me!.balance - cost.total) +
+                  " will stay in your account."}
+            </small>
+          )}
           {error && <p role="alert">{error}</p>}
-          <button className="primary" type="submit" disabled={busy}>
-            {me?.preview ? "Preview sponsorship" : "Continue to payment"}{" "}
-            <ArrowRight />
-          </button>
+          {short ? (
+            <a href="/account" className="primary">
+              Add credit <ArrowRight />
+            </a>
+          ) : (
+            <button className="primary" type="submit" disabled={busy || !me}>
+              {me?.preview
+                ? "Preview sponsorship"
+                : credit
+                  ? "Review sponsorship"
+                  : "Continue to payment"}{" "}
+              <ArrowRight />
+            </button>
+          )}
           <div className="secure">
             <LockKeyhole />
             {me?.preview ? (
               "Preview only · No charge"
+            ) : credit ? (
+              "No additional card fee"
             ) : (
               <>
                 Secure checkout with <b>stripe</b>
@@ -358,7 +442,7 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
             </p>
           ) : (
             <p>
-              After checkout, <b>@{handle}</b> can continue this public{" "}
+              Once funded, <b>@{handle}</b> can continue this public{" "}
               {model.name} conversation with {money(amount)} in AI credit.
             </p>
           )}
@@ -374,12 +458,20 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
             <div className="row">
               Hosting and X access <strong>{money(cost.service)}</strong>
             </div>
+            {!credit && (
+              <div className="row">
+                Processing and minimum charge{" "}
+                <strong>{money(cost.processing)}</strong>
+              </div>
+            )}
             <div className="row">
-              Processing and minimum charge{" "}
-              <strong>{money(cost.processing)}</strong>
-            </div>
-            <div className="row">
-              <b>{me?.demo ? "Simulated total" : "Total"}</b>
+              <b>
+                {credit
+                  ? "From credit"
+                  : me?.demo
+                    ? "Simulated total"
+                    : "Total"}
+              </b>
               <b>{money(cost.total)}</b>
             </div>
           </div>
@@ -392,7 +484,12 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
             <p>
               Anyone can read and share this prompt, the invited username and
               every reply. You’ll get a link to send. Unused credit stays in the
-              thread.
+              thread.{" "}
+              {credit &&
+                money(me!.balance - cost.total) +
+                  " will stay available for other threads."}
+              {!me?.user &&
+                "Your signed-out receipt is saved in this browser for 90 days."}
             </p>
           )}
           {me?.demo && !me.preview && (
@@ -404,6 +501,8 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
           <button className="primary" disabled={busy || !me} onClick={pay}>
             {busy ? (
               <LoaderCircle className="spin" />
+            ) : credit ? (
+              "Use " + money(cost.total) + " credit"
             ) : me?.demo ? (
               me.preview ? (
                 "Create preview thread"
@@ -455,8 +554,13 @@ function App() {
         >
           <ThreadView id={id} me={me} show={show} />
         </Suspense>
-      ) : (
+      ) : location.pathname === "/sponsor" ||
+        (params.has("cancelled") && location.pathname === "/") ? (
         <Sponsor show={show} me={me} />
+      ) : location.pathname === "/account" ? (
+        <Dashboard me={me} />
+      ) : (
+        <Landing me={me} show={show} />
       )}
       {panel && <Info me={me} panel={panel} close={() => show(null)} />}
     </>

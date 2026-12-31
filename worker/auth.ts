@@ -93,7 +93,7 @@ export async function auth(req: Request, env: Env, demo: boolean, url: URL) {
   const destination = p.get("next") ?? "/";
   if (pathname === "/api/login") {
     requireThat(
-      /^\/(t\/[0-9a-f-]{36})?$/.test(destination),
+      /^\/(account|sponsor|t\/[0-9a-f-]{36})?$/.test(destination),
       400,
       "Invalid return path.",
     );
@@ -180,4 +180,20 @@ export async function auth(req: Request, env: Env, demo: boolean, url: URL) {
       return redirect(row.destination + "?login=failed");
     }
   }
+}
+
+// One-off, signed-out purchases are discoverable only in the original browser.
+export async function receipt(req: Request, demo: boolean, create = false) {
+  const existing = readCookie(req, "purchases", demo);
+  const token =
+    existing && /^[0-9a-f]{64}$/.test(existing)
+      ? existing
+      : create
+        ? opaque()
+        : null;
+  if (!token) return;
+  return {
+    id: "browser-" + (await hash(token)),
+    cookie: cookie("purchases", token, 86400 * 90, demo),
+  };
 }
