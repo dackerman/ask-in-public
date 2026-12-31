@@ -1,3 +1,4 @@
+import { report } from "./telemetry";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpRight,
@@ -66,8 +67,14 @@ export async function request<T>(path: string, data?: unknown): Promise<T> {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(data),
         },
-  );
-  const result = (await r.json()) as T & { error?: string };
+  ).catch((error) => {
+    report("network");
+    throw error;
+  });
+  const result = (await r.json().catch((error) => {
+    report("network");
+    throw error;
+  })) as T & { error?: string };
   if (!r.ok) throw new Error(result.error ?? "Request failed.");
   return result;
 }
@@ -293,6 +300,11 @@ export function Info({
           <p>
             Leave out private information. Your payment details and X login
             credentials stay out of the thread.
+          </p>
+          <p>
+            We count page loads and errors to track reliability. These counters
+            use page categories, without tracking cookies, message contents or
+            account names.
           </p>
         </>
       )}

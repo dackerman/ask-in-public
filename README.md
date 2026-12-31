@@ -140,6 +140,22 @@ Use an account with Workers, static assets and D1. Stage with Stripe test creden
 
 5. Verify a complete test checkout, the webhook, the opening response, public reading in a new browser, X login, one follow-up and usage totals. Confirm that a different account cannot reply. Move to live Stripe credentials only after verifying the setup.
 
+## Private usage and reliability report
+
+Run these read-only checks from a checkout with an authenticated Cloudflare CLI. The report uses the last live build’s D1 binding. On a fresh checkout, set `D1_DATABASE_ID` and, for a custom deployment, `WORKER_NAME`.
+
+```sh
+npm run report        # Seven days plus the current UTC hour
+npm run report -- 24  # One day plus the current UTC hour
+```
+
+You can also pass a UTC start hour in the format `YYYY-MM-DDTHH:00:00Z`. The report is local to the operator. There is no public analytics endpoint.
+
+- **Usage** counts page loads from the app's initial identity request, login outcomes, Checkout sessions created, and guest submissions accepted. Reloads, automated visits and operator checks can be included. Page loads do not identify unique readers. Opening Stripe does not establish a sale.
+- **Payments and engagement** come directly from live D1 records. Funded threads, distinct signed-in sponsors, signed-out sponsor browsers and invitations use the funding date. Completed answers and follow-ups use the answer date, including activity on older threads. A guest follow-up is stronger evidence of adoption than an opening answer. Top-ups and direct card charges are new payments. Credit allocations spend earlier purchases.
+- **Reliability** includes server failures by route and status, sign-in failures, failed AI answers by model, rate limits, and rejected submissions. `unresolved_now` checks all paid threads for expired leases or an opening still missing after ten minutes. Browser issue categories are best effort, deduplicated per page and unverified. Offline clients and scripts that fail before startup can go unreported. Signed payments undelivered by Stripe require a separate check of Stripe deliveries.
+- **Privacy** uses hourly counters in D1, pruned after 35 days on new bucket creation. They contain no prompts, URLs, account identifiers, IP addresses, stack traces or raw exceptions. No analytics cookies are set. The existing Worker logs and traces are separate. The runtime breakdown queries at most the last 24 hours of Cloudflare logs. A canceled request or disconnected socket by itself is not evidence of a failed generation. A missing result is not a clean health check.
+
 ## Operational limits
 
 Per-IP write/login rate limits are configured on the Worker. X lookups can cost money even for abandoned checkouts. Set provider spending limits and add bot controls before advertising the service. Budget caps protect a thread, not an operator's aggregate bill. Do not collect private information in prompts. Paid threads persist until the operator removes them. Abandoned checkouts older than seven days are pruned on subsequent checkouts. Before public launch, set up support, moderation, a retention and takedown policy, payment reconciliation and an explicit refund policy. Keep backups and monitor failed opening requests.

@@ -4,6 +4,8 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import Stripe from "stripe";
+import { observe, count } from "../worker/metrics.ts";
+import { queries } from "../scripts/report.mjs";
 import worker from "../worker/index.ts";
 
 import { finish } from "../worker/threads.ts";
@@ -22,6 +24,7 @@ function database() {
   sqlite.exec(readFileSync("migrations/0002.sql", "utf8"));
   sqlite.exec(readFileSync("migrations/0003.sql", "utf8"));
   sqlite.exec(readFileSync("migrations/0004.sql", "utf8"));
+  sqlite.exec(readFileSync("migrations/0005.sql", "utf8"));
   return {
     prepare(sql) {
       const statement = sqlite.prepare(sql);
@@ -371,4 +374,122 @@ test("hosted preview is browser-bound, expires and never calls paid services", a
   await env.DB.prepare("UPDATE threads SET created=0").bind().run();
   assert.equal((await call(path, cookie)).status, 404);
   assert.equal(network.mock.callCount(), 0);
+});
+
+test("private counters reject free text and keep errors separate from expected retries", async (t) => {
+  const DB = database(),
+    tasks = [];
+  t.after(() => DB.close());
+  const ctx = { waitUntil: (p) => tasks.push(p) };
+  const env = {
+    DB,
+    ORIGIN: "https://unit.example",
+    STRIPE_SECRET_KEY: "rk_live_dummy",
+    PUBLIC_PREVIEW: "0",
+    STRIPE_WEBHOOK_SECRET: "test",
+    AI: {},
+    X_BEARER_TOKEN: "test",
+    X_CLIENT_ID: "test",
+    X_CLIENT_SECRET: "test",
+    LIMIT: { limit: async () => ({ success: true }) },
+  };
+  const log = t.mock.method(console, "error", () => {});
+  const collect = (path, status, location = "", method = "GET") =>
+    observe(
+      new Request(env.ORIGIN + path, { method }),
+      new Response(null, { status, headers: { location } }),
+      env,
+      ctx,
+    );
+  const send = (data, origin = env.ORIGIN) =>
+    worker.fetch(
+      new Request(env.ORIGIN + "/api/client-issue", {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify(data),
+      }),
+      env,
+      ctx,
+    );
+  for (const page of ["home", "home", "thread", "not-a-page"])
+    collect("/api/me?view=" + page, 200);
+  collect("/api/threads/secret-id", 404);
+  collect("/api/threads/secret-id", 503);
+  collect("/api/callback?code=private-token", 303, "/sponsor?login=failed");
+  collect("/api/callback", 303, "/sponsor?login=cancelled");
+  collect("/api/checkout", 400);
+  collect("/api/webhook", 400);
+  collect("/api/checkout", 429);
+  collect("/api/login", 303);
+  count(ctx, env, "failure.opening", "model");
+  count(ctx, { ...env, PUBLIC_PREVIEW: "1" }, "view", "preview");
+  count(ctx, { ...env, STRIPE_SECRET_KEY: "sk_test_dummy" }, "view", "sandbox");
+  const issue = { page: "sponsor", issue: "runtime" };
+  assert.equal((await send(issue)).status, 204);
+  assert.equal((await send(issue, "https://wrong.example")).status, 403);
+  await send({ ...issue, message: "private-message" });
+  await send({ ...issue, issue: "private-message" });
+  await send({ ...issue, page: "private-page" });
+  await Promise.all(tasks);
+  const activity = (await DB.prepare(queries(0).activity).bind().all()).results;
+  const metrics = Object.fromEntries(
+    activity.map((r) => [r.event + "." + r.detail, r.hits]),
+  );
+  assert.deepEqual(metrics, {
+    "view.home": 2,
+    "view.thread": 1,
+    "failure.thread.503": 1,
+    "failure.login.": 1,
+    "failure.opening.model": 1,
+    "login_cancelled.": 1,
+    "login_started.": 1,
+    "rejected.checkout.400": 1,
+    "rejected.webhook.400": 1,
+    "limited.checkout": 1,
+    "client.runtime.sponsor": 1,
+  });
+  assert.doesNotMatch(
+    JSON.stringify([activity, log.mock.calls.map((x) => x.arguments)]),
+    /secret-id|private-/,
+  );
+  await DB.prepare("INSERT INTO activity VALUES(0,'old','',42,1)").bind().run();
+  count(ctx, env, "view", "account");
+  await Promise.all(tasks);
+  assert.equal(
+    await DB.prepare("SELECT 1 FROM activity WHERE hour=0").bind().first(),
+    null,
+  );
+});
+
+test("weekly report counts recent followups on older threads, excludes demos and flags stuck payments", async (t) => {
+  const db = database();
+  t.after(() => db.close());
+  const hour = Math.floor(Date.now() / 3600000) * 3600;
+  const insert = (id, paid, turns, demo = 0) =>
+    db
+      .prepare(
+        "INSERT INTO threads(id,prompt,guest,handle,budget,total,model,demo,created,paid,turns,version,sponsor) VALUES(?,'private','123','user',59,100,'m',?,?,?,?,?,'456')",
+      )
+      .bind(id, demo, paid, paid, JSON.stringify(turns), turns.length)
+      .run();
+  const old = { time: hour - 7200, cost: 2000 },
+    current = { time: hour - 2500, cost: 1234 };
+  await insert("old", old.time, [old, current]);
+  await insert("new", current.time, [current]);
+  await insert("stuck", current.time, []);
+  await insert("demo", current.time, [current, current], 1);
+  const q = queries(hour - 3600);
+  const report = async (key) => db.prepare(q[key]).bind().first();
+  const threads = await report("funded");
+  assert.equal(threads.threads, 2);
+  assert.equal(threads.signed_in_sponsors, 1);
+  assert.equal(threads.answered, 1);
+  assert.equal(threads.continued, 0);
+  const answers = await report("answers");
+  assert.equal(answers.followups, 1);
+  assert.equal(answers.replying_accounts, 1);
+  assert.equal(answers.ai_microdollars, 2468);
+  assert.equal((await report("unresolved_now")).unanswered_over_10m, 1);
+  assert.equal((await report("topups")).purchases, 0);
+  assert.throws(() => queries("0;SELECT 1"));
 });

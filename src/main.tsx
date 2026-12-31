@@ -6,6 +6,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { page, report } from "./telemetry";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
@@ -479,7 +480,7 @@ function App() {
   const [me, setMe] = useState<Identity>();
   const [error, setError] = useState("");
   useEffect(() => {
-    request<Identity>("/api/me")
+    request<Identity>("/api/me?view=" + page)
       .then(setMe)
       .catch((e) => setError(errorText(e)));
   }, []);
@@ -521,4 +522,6 @@ function App() {
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!, {
+  onUncaughtError: () => report("runtime"),
+}).render(<App />);

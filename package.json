@@ -47,6 +47,7 @@
     "dev": "npm run migrate && node scripts/source.mjs && cf dev",
     "build": "node scripts/source.mjs && npm run check && cf build",
     "test": "node --test --test-isolation=none tests/*.test.ts tests/*.test.mjs",
+    "report": "node scripts/report.mjs",
     "test:browser": "node tests/browser.mjs"
   }
 }

@@ -1,3 +1,4 @@
+import { report } from "./telemetry";
 import { useState, useEffect } from "react";
 import { ArrowRight, ArrowUpRight, Wallet, Plus } from "lucide-react";
 import {
@@ -40,6 +41,7 @@ export function Dashboard({ me }: { me?: Identity }) {
         } else if (++attempts < 30) timer = window.setTimeout(load, 2000);
         else {
           wait(false);
+          report("payment_pending");
           fail(
             "Payment is still unconfirmed. Check back here before paying again.",
           );

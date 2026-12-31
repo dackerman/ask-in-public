@@ -1,3 +1,4 @@
+import { count } from "./metrics.ts";
 import { DurableObject } from "cloudflare:workers";
 import { finish, release, type Job } from "./threads.ts";
 import { maxBytes } from "./media.ts";
@@ -81,12 +82,14 @@ export class Conversation extends DurableObject<Env> {
         },
       });
       this.send({ type: "saved", version });
-    } catch (err) {
-      console.error({
-        event: "stream_failed",
-        version,
-        reason: err instanceof Error ? err.name : "unknown",
-      });
+    } catch {
+      if (!job.demo)
+        count(
+          this.ctx,
+          this.env,
+          version === 0 ? "failure.opening" : "failure.followup",
+          job.model ?? "unknown",
+        );
       await release(this.env, job);
       this.send({ type: "failed", version });
     } finally {

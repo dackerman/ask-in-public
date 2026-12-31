@@ -1,3 +1,5 @@
+import { count, production, observe } from "./metrics.ts";
+import { issues, pages } from "../shared/events.ts";
 import { z } from "zod";
 import { auth, previewSession, receipt, viewer } from "./auth.ts";
 import { body, hash, Problem, requireThat } from "./lib.ts";
@@ -58,6 +60,21 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
     403,
     "Cross-origin request denied.",
   );
+  if (post && path === "/api/client-issue") {
+    if (!demo && production(env)) {
+      const key =
+        "client-issue:" + (req.headers.get("CF-Connecting-IP") ?? "unknown");
+      if ((await env.LIMIT.limit({ key })).success) {
+        const input = z
+          .object({ issue: z.enum(issues), page: z.enum(pages) })
+          .strict()
+          .safeParse(await body(req));
+        if (input.success)
+          count(ctx, env, "client." + input.data.issue, input.data.page);
+      }
+    }
+    return new Response(null, { status: 204 });
+  }
   if (post || path === "/api/login") {
     const key = req.headers.get("CF-Connecting-IP") ?? "local";
     requireThat(
@@ -72,7 +89,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
   if (post && path === "/api/checkout")
     return checkout(req, env, demo, preview, ctx, user?.uid, user?.handle);
   if (post && path === "/api/topup")
-    return topup(req, env, demo, user?.uid, user?.handle);
+    return topup(req, env, ctx, demo, user?.uid, user?.handle);
   const browser = preview ? undefined : (await receipt(req, demo))?.id;
   if (req.method === "GET" && path === "/api/account") {
     requireThat(user || browser, 401, "Sign in to see your sponsorships.");
@@ -144,11 +161,6 @@ export default {
     try {
       response = await route(req, env, ctx);
     } catch (err) {
-      if (!(err instanceof Problem))
-        console.error({
-          event: "request_failed",
-          path: new URL(req.url).pathname,
-        });
       response = Response.json(
         {
           error:
@@ -159,6 +171,7 @@ export default {
         { status: err instanceof Problem ? err.status : 500 },
       );
     }
+    observe(req, response, env, ctx);
     if (response.status === 101) return response;
     response = new Response(response.body, response);
     response.headers.set("Cache-Control", "no-store");

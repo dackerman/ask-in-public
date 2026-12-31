@@ -1,3 +1,4 @@
+import { count } from "./metrics.ts";
 import Stripe from "stripe";
 import { z } from "zod";
 import {
@@ -44,6 +45,7 @@ function liveMode(env: Env) {
 
 async function paymentLink(
   env: Env,
+  ctx: ExecutionContext,
   id: string,
   total: number,
   name: string,
@@ -87,12 +89,14 @@ async function paymentLink(
     .bind(session.id, id)
     .run();
   requireThat(update.meta.changes === 1, 503, "Unable to save checkout.");
+  count(ctx, env, "stripe_session", deposit ? "topup" : "thread");
   return session.url;
 }
 
 export async function topup(
   req: Request,
   env: Env,
+  ctx: ExecutionContext,
   demo: boolean,
   uid?: string,
   currentUser?: string,
@@ -122,6 +126,7 @@ export async function topup(
     ? "/account?deposit=" + id
     : await paymentLink(
         env,
+        ctx,
         id,
         total,
         money(credits) + " in Ask in Public credit",
@@ -240,13 +245,14 @@ export async function checkout(
     try {
       await append(ctx, env, await find(env, id, demo), undefined, 0);
     } catch {
-      console.error({ event: "opening_failed", id });
+      count(ctx, env, "failure.enqueue", model.id);
     }
     return funded(id, sessionPreview?.cookie ?? browser?.cookie);
   }
   const forecast = estimate(budget, model, prompt);
   const url = await paymentLink(
     env,
+    ctx,
     id,
     total,
     "Public " + model.name + " thread for @" + user.handle,

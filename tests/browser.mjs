@@ -13,12 +13,28 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
+  const beacons = [];
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname === "/api/client-issue")
+      beacons.push(req.postDataJSON());
+  });
   await page.goto("/");
   const identity = await (await page.request.get("/api/me")).json();
   assert.equal(identity.demo, true, "Refusing to test live payment mode");
   assert.equal(identity.preview, preview);
   page.setDefaultTimeout(10000);
   await page.locator(".intro").waitFor();
+  if (!preview) {
+    const sent = page.waitForResponse("**/api/client-issue");
+    await page.evaluate(() => {
+      for (let i = 0; i < 2; i++)
+        window.dispatchEvent(
+          new ErrorEvent("error", { message: "private browser input" }),
+        );
+    });
+    assert.equal((await sent).status(), 204);
+    assert.deepEqual(beacons, [{ issue: "runtime", page: "home" }]);
+  }
   for (const width of [320, 390, 640, 768, 820, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(

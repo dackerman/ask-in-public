@@ -77,6 +77,7 @@ export type Job = {
   lease: string;
   version: number;
   question: string;
+  model?: string;
 };
 export async function append(
   ctx: ExecutionContext,
@@ -119,7 +120,14 @@ export async function append(
     .bind(lease, now() + 330, row.id, version, now())
     .run();
   requireThat(lock.meta.changes === 1, 409, "A reply is already in progress.");
-  const job: Job = { id: row.id, lease, version, demo: t.demo, question: text };
+  const job: Job = {
+    id: row.id,
+    model: model.id,
+    lease,
+    version,
+    demo: t.demo,
+    question: text,
+  };
   try {
     await ctx.exports.Conversation.getByName(row.id).enqueue(job);
   } catch {

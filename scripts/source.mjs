@@ -4,6 +4,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 const output = "public/source.zip";
 const files = [
   "worker/entry.ts",
+  "worker/metrics.ts",
+  "shared/events.ts",
+  "src/telemetry.ts",
+  "migrations/0005.sql",
+  "scripts/report.mjs",
   "worker/room.ts",
   "worker/media.ts",
   "worker/index.ts",

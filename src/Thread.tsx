@@ -1,3 +1,4 @@
+import { report } from "./telemetry";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { modelById, gateway, defaultModel } from "../shared/models";
 import Answer from "./Answer";
@@ -131,6 +132,7 @@ export default function ThreadView({
       ws.onerror = () => ws.close();
       ws.onclose = () => {
         if (stopped || ws !== socket) return;
+        if (retries >= 2 && !document.hidden) report("stream_reconnect");
         connect(false);
         socket = undefined;
         reconnect = window.setTimeout(
@@ -192,6 +194,7 @@ export default function ThreadView({
           poll = window.setTimeout(load, 1800);
           return;
         }
+        report(paid ? "payment_pending" : "thread_unavailable");
         setFailure(errorText(e));
         setWaiting(false);
       }
