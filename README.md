@@ -2,9 +2,9 @@
 
 A sponsor writes an opening prompt, chooses a model and a recipient on X, and prepays for a public AI conversation. The sponsor shares the link. Anyone can read, inspect the AI input or download the source. Only the invited account can send follow-ups.
 
-[Try the public preview](https://trusted-ai-answers.dack2.workers.dev) · [Review the source](https://github.com/dackerman/trusted-ai-answers)
+[Open Clearthread](https://trusted-ai-answers.dack2.workers.dev) · [Review the source](https://github.com/dackerman/trusted-ai-answers)
 
-The preview uses real Cloudflare storage. X identities, payments and AI replies are simulated. Use a sample handle and public information only. The creating browser can reply through a secure cookie. Anyone with the link can read for 24 hours. Expired preview data is pruned on subsequent checkouts.
+The hosted service uses Stripe for one-time payments, X for recipient verification and Cloudflare AI Gateway for model access. Review the total before paying. The opening prompt, recipient handle and conversation become public after payment. Keep private information out of the thread. For a simulated checkout, run the local demo below.
 
 ## Try it locally
 
@@ -66,6 +66,8 @@ The ledger uses integer microdollars. The Gemini Neon rate snapshot is $3 per mi
 Review the [Cloudflare model catalog](https://developers.cloudflare.com/ai/models/) and [Unified Billing fees](https://developers.cloudflare.com/ai-gateway/features/unified-billing/), [X API prices](https://docs.x.com/x-api/getting-started/pricing), [Stripe fees](https://stripe.com/pricing) and [minimum charges](https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts) before enabling payments. Update pricing in both the UI and adapter together.
 
 ## Hosted preview
+
+Preview builds simulate X identities, payments and AI replies. The creating browser can reply through a secure cookie. Anyone with the link can read for 24 hours. Expired preview data is pruned on subsequent checkouts.
 
 After creating and migrating a dedicated D1 database as described below, build with the explicit preview flag. This disables all provider integrations and login routes. Use a separate Worker for a preview if a live deployment already exists.
 
