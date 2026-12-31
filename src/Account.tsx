@@ -1,13 +1,15 @@
 import { useState, useEffect } from "react";
 import { ArrowRight, ArrowUpRight, Wallet, Plus } from "lucide-react";
 import {
-  cardPrice,
+  topupQuote,
+  quote,
+  estimate,
   money,
   precise,
   type Account,
   type Identity,
 } from "../shared/thread";
-import { modelById } from "../shared/models";
+import { modelById, defaultModel } from "../shared/models";
 import { request, XLogo, errorText } from "./components";
 
 const deposit = new URLSearchParams(location.search).get("deposit");
@@ -57,7 +59,7 @@ export function Dashboard({ me }: { me?: Identity }) {
     fail("");
     try {
       const res = await request<{ url: string }>("/api/topup", {
-        credits: amount,
+        total: amount,
         expectedUser: me?.user,
       });
       location.assign(res.url);
@@ -66,7 +68,8 @@ export function Dashboard({ me }: { me?: Identity }) {
       setBusy(false);
     }
   }
-  const total = cardPrice(amount);
+  const { total, credits, processing } = topupQuote(amount);
+  const example = estimate(quote(100, true).budget, defaultModel);
   return (
     <main className="dashboard">
       <div className="row">
@@ -116,17 +119,26 @@ export function Dashboard({ me }: { me?: Identity }) {
             {waiting && <p role="status">Confirming payment…</p>}
           </div>
           <div>
-            <b>Add credit</b>
+            <b>Top-up total · fees included</b>
             <div className="choices">
               {[500, 1000, 2500, 5000].map((n) => (
                 <button
                   key={n}
                   aria-pressed={amount === n}
+                  disabled={busy || waiting}
                   onClick={() => choose(n)}
                 >
                   ${n / 100}
                 </button>
               ))}
+            </div>
+            <div className="topup-info" aria-live="polite">
+              <div className="row">
+                Credit added <strong>{money(credits)}</strong>
+              </div>
+              <div className="row">
+                Card processing <b>{money(processing)}</b>
+              </div>
             </div>
             <button
               className="primary"
@@ -136,13 +148,15 @@ export function Dashboard({ me }: { me?: Identity }) {
               {busy
                 ? "Opening checkout…"
                 : me.demo
-                  ? "Add demo credit"
+                  ? "Simulate " + money(total) + " top-up"
                   : "Pay " + money(total) + " with Stripe"}
               <ArrowRight />
             </button>
             <small>
-              {money(amount)} credit + {money(total - amount)} processing. No
-              automatic reloads. Credit is for sponsorships only.
+              Enough for {Math.floor(credits / 100)} threads at $1 each. Each $1
+              thread buys about {example.exchanges} exchanges (
+              {example.output.toLocaleString("en-US")} output tokens) with{" "}
+              {defaultModel.name}. Actual usage varies. No automatic reloads.
             </small>
           </div>
         </div>

@@ -58,12 +58,20 @@ try {
   const prompt = await page.locator("#prompt").inputValue();
   await page.locator("#handle").fill(preview ? "@demo_guest" : "@reader_42");
   await button("Custom").click();
-  await page.getByLabel("Custom budget in dollars").fill("0.10");
+  const custom = page.getByLabel("Custom total in dollars");
+  await custom.fill("0.49");
+  assert.equal(await button("Enter a total").isDisabled(), true);
+  await custom.fill("1.00");
+  const estimated = await page.locator(".forecast b").innerText();
+  await custom.fill("0.50");
+  assert.notEqual(await page.locator(".forecast b").innerText(), estimated);
+  assert.match(
+    await page.locator(".forecast span").innerText(),
+    /output tokens/,
+  );
   assert.equal(await page.locator(".total b").last().innerText(), "$0.50");
-  await button(preview ? "Preview sponsorship" : "Continue to payment").click();
-  await button(
-    preview ? "Create preview thread" : "Create demo thread",
-  ).click();
+  await button("Start demo · $0.50").click();
+  assert.equal(await page.locator("dialog").count(), 0);
   await page.waitForURL("**/t/**");
   const link = page.url().split("?")[0];
   const path = "/api/threads/" + link.split("/").pop();
@@ -131,17 +139,27 @@ try {
   if (!preview) {
     const payer = "p" + Date.now();
     await other.goto("/api/login?next=/account&as=" + payer);
-    await other.getByRole("button", { name: "Add demo credit" }).click();
+    assert.equal(
+      await other.locator(".topup-info strong").innerText(),
+      "$9.41",
+    );
+    await other.getByRole("button", { name: "Simulate $10.00 top-up" }).click();
     await other.getByText("Credit added.", { exact: false }).waitFor();
     await other.locator(".dashboard .success a").click();
     await other.locator("#prompt").fill("Testing a prepaid thread");
     await other.locator("#handle").fill("@invitee");
-    await other.getByRole("button", { name: "Review sponsorship" }).click();
-    await other.getByRole("button", { name: "Use $1.10 credit" }).click();
+    await other.getByText("Start thread · $1.00 credit").waitFor();
+    const fromCredit = await other.locator(".forecast b").innerText();
+    await other.getByRole("button", { name: "Card", exact: true }).click();
+    assert.notEqual(await other.locator(".forecast b").innerText(), fromCredit);
+    await other.getByRole("button", { name: "Credit · $9.41" }).click();
+    await other
+      .getByRole("button", { name: "Start thread · $1.00 credit" })
+      .click();
     await other.locator(".receipt").waitFor();
     await other.locator(".funding-note a").click();
     await other.locator(".record").waitFor();
-    assert.equal(await other.locator(".balance-box h2").innerText(), "$8.90");
+    assert.equal(await other.locator(".balance-box h2").innerText(), "$8.41");
     assert.equal(
       await other.locator(".record h3").innerText(),
       "Testing a prepaid thread",

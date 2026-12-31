@@ -1042,16 +1042,6 @@ dialog:has(.model-table) {
 .labels span:first-child {
   text-align: left;
 }
-.review-fees {
-  display: grid;
-  gap: 7px;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-}
-.review-fees .row:last-child {
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
-}
 @media (max-width: 490px) {
   .model-line {
     font-size: 13px;

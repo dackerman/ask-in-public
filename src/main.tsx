@@ -14,13 +14,16 @@ import {
   ChevronDown,
   CodeXml,
   Globe2,
-  LockKeyhole,
+  MessagesSquare,
   Shuffle,
   ShieldCheck,
   LoaderCircle,
 } from "lucide-react";
 import {
   quote,
+  minTotal,
+  maxTotal,
+  estimate,
   money,
   LIMIT,
   handlePattern,
@@ -70,12 +73,7 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
   const [custom, setCustom] = useState<string>(draft.custom ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState(false);
   const amount = selection || Math.round(Number(custom) * 100);
-  const valid =
-    amount >= 10 &&
-    amount <= 2500 &&
-    (!!selection || /^\d*\.?\d{0,2}$/.test(custom));
   const [method, selectMethod] = useState<"credit" | "card">();
   // Preserve an interrupted allocation across refreshes. Editing the draft
   // starts a different purchase, even if an earlier request was in flight.
@@ -83,8 +81,27 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
   const first = useRef(true);
   const credit =
     !!me?.user && (method === "credit" || (!method && me.balance > 0));
-  const cost = quote(valid ? amount : 0, credit);
-  const short = credit && cost.total > me!.balance;
+  const minimum = minTotal(credit);
+  const valid =
+    amount >= minimum &&
+    amount <= maxTotal &&
+    (!!selection || /^\d*\.?\d{0,2}$/.test(custom));
+  const cost = valid ? quote(amount, credit) : null;
+  const forecast = cost ? estimate(cost.budget, model, prompt) : null;
+  const short = credit && valid && amount > me!.balance;
+  const range =
+    "Choose a total from " + money(minimum) + " to " + money(maxTotal) + ".";
+  const action = busy
+    ? credit || me?.demo
+      ? "Starting thread…"
+      : "Opening Stripe…"
+    : !valid
+      ? "Enter a total"
+      : credit
+        ? "Start thread · " + money(amount) + " credit"
+        : me?.demo
+          ? "Start demo · " + money(amount)
+          : "Pay " + money(amount) + " with Stripe";
   useEffect(() => {
     if (!first.current) allocation.current = crypto.randomUUID();
     first.current = false;
@@ -102,27 +119,25 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
       );
     } catch {}
   }, [prompt, handle, selection, custom, model.id]);
-  function submit(e: FormEvent) {
+  async function submit(e: FormEvent) {
     e.preventDefault();
+    if (busy) return;
     if (!prompt.trim()) return setError("Enter a starting prompt.");
     if (!handlePattern.test(handle))
       return setError(
         "Enter a valid X username using up to 15 letters, numbers or underscores.",
       );
-    if (!valid) return setError("Choose an amount from $0.10 to $25.00.");
+    if (!valid) return setError(range);
     if (!me)
       return setError("The service is unavailable. Refresh and try again.");
     setError("");
     if (short) return setError("Add credit, lower the cap or choose a card.");
-    setReview(true);
-  }
-  async function pay() {
     setBusy(true);
     try {
       const { url } = await request<{ url: string }>("/api/checkout", {
         prompt,
         handle,
-        budget: amount,
+        total: amount,
         funding: credit ? "credit" : "card",
         allocation: credit ? allocation.current : undefined,
         expectedUser: me?.user,
@@ -131,7 +146,7 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
       location.assign(url);
     } catch (e) {
       setError(errorText(e));
-      setReview(false);
+
       setBusy(false);
     }
   }
@@ -153,7 +168,7 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
           Checkout canceled. Your draft is ready to edit.
         </p>
       )}
-      <form className="grid" onSubmit={submit}>
+      <form className="grid" onSubmit={submit} inert={busy} aria-busy={busy}>
         <div className="card fields">
           <div>
             <div className="row">
@@ -194,6 +209,9 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
               <span>@</span>
               <input
                 id="handle"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
                 autoCapitalize="none"
                 autoComplete="off"
                 spellCheck="false"
@@ -208,45 +226,9 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
             <small>
               {me?.preview
                 ? "Use a sample handle. You’ll play the recipient in this browser."
-                : "Only this account can continue the conversation."}
+                : "Only this account can reply. You’ll send the link yourself."}
             </small>
           </div>
-          <fieldset>
-            <legend>Maximum AI spend</legend>
-            <div className="choices">
-              {[50, 100, 300, 500, 0].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  aria-pressed={selection === n}
-                  onClick={() => select(n)}
-                >
-                  {n === 0 ? "Custom" : n === 50 ? "$0.50" : "$" + n / 100}
-                  {n === selection && n !== 0 ? <Check /> : null}
-                </button>
-              ))}
-            </div>
-            {selection === 0 && (
-              <div className="control custom">
-                $
-                <input
-                  autoFocus
-                  aria-label="Custom budget in dollars"
-                  inputMode="decimal"
-                  value={custom}
-                  onChange={(e) => setCustom(e.target.value)}
-                  placeholder="0.10 – 25.00"
-                  required
-                />
-              </div>
-            )}
-            <small>
-              This cap covers all answers in this thread. No automatic top-ups.
-            </small>
-          </fieldset>
-        </div>
-        <aside className="card summary">
-          <h2>Summary</h2>
           {me && !me.preview && (
             <div className="payment-choice">
               {me.user ? (
@@ -279,11 +261,55 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
                   <a className="link" href="/api/login?next=/sponsor">
                     Sign in with X
                   </a>{" "}
-                  to save your history and split prepaid credit across threads.
+                  to save prompts and split prepaid credit across threads.
                 </small>
               )}
             </div>
           )}
+          <fieldset>
+            <legend>
+              {credit ? "Maximum credit to use" : "Total to pay"}{" "}
+              <span>Fees included</span>
+            </legend>
+            <div className="choices">
+              {[50, 100, 300, 500, 0].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  aria-pressed={selection === n}
+                  onClick={() => select(n)}
+                >
+                  {n === 0 ? "Custom" : n === 50 ? "$0.50" : "$" + n / 100}
+                  {n === selection && n !== 0 ? <Check /> : null}
+                </button>
+              ))}
+            </div>
+            {selection === 0 && (
+              <div className="control custom">
+                $
+                <input
+                  autoFocus
+                  aria-label="Custom total in dollars"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.preventDefault();
+                  }}
+                  inputMode="decimal"
+                  value={custom}
+                  onChange={(e) => setCustom(e.target.value)}
+                  placeholder={credit ? "0.16 – 25.00" : "0.50 – 25.00"}
+                  required
+                />
+              </div>
+            )}
+            <small>
+              {valid
+                ? "This is the most you’ll spend on this thread. No automatic top-ups."
+                : range}
+            </small>
+          </fieldset>
+        </div>
+        <aside className="card summary">
+          <h2>Thread summary</h2>
           <div className="model-summary">
             <div className="row">
               <span>AI model</span>
@@ -303,17 +329,43 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
               ${model.input} input · ${model.output} output per 1M tokens
             </small>
           </div>
-          <div className="row">
-            <span>Visibility</span>
-            <strong>
-              <Globe2 />
-              Public
-            </strong>
+          <div className="forecast" aria-live="polite">
+            <MessagesSquare />
+            <div>
+              {forecast ? (
+                <>
+                  <b>
+                    About {forecast.exchanges}{" "}
+                    {forecast.exchanges === 1 ? "exchange" : "exchanges"}
+                  </b>
+                  <span>
+                    ≈ {forecast.output.toLocaleString("en-US")} output tokens
+                  </span>
+                  <details>
+                    <summary>How we estimate</summary>
+                    <p>
+                      One exchange is a question and its answer. We assume about
+                      1,000 output tokens per reply, including reasoning, and
+                      100 tokens per follow-up. We count the prior conversation
+                      each time at uncached rates. Longer replies can mean fewer
+                      turns.
+                    </p>
+                  </details>
+                  {forecast.contextLimited && (
+                    <small>
+                      The thread may hit its length limit before using this
+                      budget. Try a smaller total.
+                    </small>
+                  )}
+                </>
+              ) : (
+                <b>{range}</b>
+              )}
+            </div>
           </div>
-          <hr />
           <div className="row">
             <span>AI budget</span>
-            <strong>{valid ? money(amount) : "—"}</strong>
+            <strong>{cost ? money(cost.budget) : "—"}</strong>
           </div>
           <div className="row">
             <button
@@ -321,21 +373,20 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
               type="button"
               onClick={() => show("fees")}
             >
-              Fees incl. AI Gateway <CircleHelp />
+              Included fees <CircleHelp />
             </button>
-            <strong>{valid ? money(cost.total - amount) : "—"}</strong>
+            <strong>{cost ? money(cost.total - cost.budget) : "—"}</strong>
           </div>
           <hr />
           <div className="row total">
             <b>{credit ? "From credit" : "Total"}</b>
-            <b>{valid ? money(cost.total) : "—"}</b>
+            <b>{cost ? money(amount) : "—"}</b>
           </div>
           {credit && valid && (
-            <small>
+            <small className="after-credit">
               {short
                 ? "Not enough credit. Lower the cap or switch to card."
-                : money(me!.balance - cost.total) +
-                  " will stay in your account."}
+                : money(me!.balance - amount) + " will stay in your account."}
             </small>
           )}
           {error && <p role="alert">{error}</p>}
@@ -344,27 +395,20 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
               Add credit <ArrowRight />
             </a>
           ) : (
-            <button className="primary" type="submit" disabled={busy || !me}>
-              {me?.preview
-                ? "Preview sponsorship"
-                : credit
-                  ? "Review sponsorship"
-                  : "Continue to payment"}{" "}
-              <ArrowRight />
+            <button
+              className="primary"
+              type="submit"
+              disabled={busy || !me || !valid}
+            >
+              {action}{" "}
+              {busy ? <LoaderCircle className="spin" /> : <ArrowRight />}
             </button>
           )}
-          <div className="secure">
-            <LockKeyhole />
-            {me?.preview ? (
-              "Preview only · No charge"
-            ) : credit ? (
-              "No additional card fee"
-            ) : (
-              <>
-                Secure checkout with <b>stripe</b>
-              </>
-            )}
-          </div>
+          <small className="public-note">
+            {me?.demo && <b>Simulated payment and answers. </b>}
+            Your prompt, the invited handle and all replies will be public.
+            Unused funds stay with this thread.
+          </small>
         </aside>
       </form>
       <footer>
@@ -425,95 +469,6 @@ function Sponsor({ show, me }: { show: (p: Panel) => void; me?: Identity }) {
             omit older versions and lightweight variants. Performance varies by
             task.
           </small>
-        </Dialog>
-      )}
-      {review && (
-        <Dialog
-          title={me?.demo ? "Preview sponsorship" : "Review sponsorship"}
-          close={() => {
-            if (!busy) setReview(false);
-          }}
-        >
-          {me?.preview ? (
-            <p>
-              Try a simulated {money(amount)} {model.name} conversation for{" "}
-              <b>@{handle}</b>. This handle is unverified. No message is sent to
-              X.
-            </p>
-          ) : (
-            <p>
-              Once funded, <b>@{handle}</b> can continue this public{" "}
-              {model.name} conversation with {money(amount)} in AI credit.
-            </p>
-          )}
-          <blockquote>{prompt}</blockquote>
-          <div className="review-fees">
-            <div className="row">
-              AI budget <strong>{money(amount)}</strong>
-            </div>
-            <div className="row">
-              Cloudflare credits (5%, rounded up){" "}
-              <strong>{money(cost.gatewayFee)}</strong>
-            </div>
-            <div className="row">
-              Hosting and X access <strong>{money(cost.service)}</strong>
-            </div>
-            {!credit && (
-              <div className="row">
-                Processing and minimum charge{" "}
-                <strong>{money(cost.processing)}</strong>
-              </div>
-            )}
-            <div className="row">
-              <b>
-                {credit
-                  ? "From credit"
-                  : me?.demo
-                    ? "Simulated total"
-                    : "Total"}
-              </b>
-              <b>{money(cost.total)}</b>
-            </div>
-          </div>
-          {me?.preview ? (
-            <p>
-              Anyone with the link can read this thread for 24 hours. Only this
-              browser can reply. Keep private information out of your prompt.
-            </p>
-          ) : (
-            <p>
-              Anyone can read and share this prompt, the invited username and
-              every reply. You’ll get a link to send. Unused credit stays in the
-              thread.{" "}
-              {credit &&
-                money(me!.balance - cost.total) +
-                  " will stay available for other threads."}
-              {!me?.user &&
-                "Your signed-out receipt is saved in this browser for 90 days."}
-            </p>
-          )}
-          {me?.demo && !me.preview && (
-            <p className="notice">
-              Local demo · Simulated X account, payment and AI replies. No
-              charge.
-            </p>
-          )}
-          <button className="primary" disabled={busy || !me} onClick={pay}>
-            {busy ? (
-              <LoaderCircle className="spin" />
-            ) : credit ? (
-              "Use " + money(cost.total) + " credit"
-            ) : me?.demo ? (
-              me.preview ? (
-                "Create preview thread"
-              ) : (
-                "Create demo thread"
-              )
-            ) : (
-              "Pay " + money(cost.total) + " with Stripe"
-            )}
-            <ArrowRight />
-          </button>
         </Dialog>
       )}
     </main>

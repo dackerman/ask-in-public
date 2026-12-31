@@ -277,9 +277,11 @@ details[open] summary:after {
   padding: 0 0 85px;
 }
 .payment-choice {
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 16px;
-  font-size: 14px;
+  font-size: 16px;
+}
+.payment-choice:has(small) {
+  border-top: 1px solid var(--line);
+  padding-top: 15px;
 }
 .payment-choice .choices,
 .balance-box .choices {
@@ -608,5 +610,99 @@ a.record:not(.brand) {
   }
   nav .black {
     padding-inline: 8px;
+  }
+}
+.fields legend span {
+  margin-left: 6px;
+  color: var(--muted);
+  font:
+    500 12px Inter,
+    sans-serif;
+  letter-spacing: 0;
+}
+.summary {
+  gap: 15px;
+}
+.summary .forecast {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background: #f0f5ff;
+  border-radius: 12px;
+  padding: 15px;
+  color: #375783;
+  font-size: 13px;
+}
+.forecast > svg {
+  width: 21px;
+  height: 21px;
+  flex: none;
+  color: var(--blue);
+}
+.forecast b,
+.forecast span {
+  display: block;
+}
+.forecast b {
+  font-size: 16px;
+  color: #163e9d;
+  margin-bottom: 2px;
+}
+.forecast details {
+  margin-top: 6px;
+}
+.forecast summary {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--blue);
+}
+.forecast summary:after {
+  font-size: 15px;
+}
+.forecast p {
+  margin-top: 6px;
+}
+.summary .after-credit,
+.summary .public-note {
+  margin-top: -7px;
+}
+.summary .public-note {
+  text-align: center;
+  font-size: 12px;
+}
+.summary .primary {
+  margin-top: 0;
+}
+.summary .primary:disabled {
+  cursor: default;
+}
+.topup-info {
+  display: grid;
+  gap: 5px;
+  margin: 0 0 15px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.topup-info strong {
+  font-size: 17px;
+  color: var(--blue);
+}
+
+@media (min-width: 801px) {
+  .hero {
+    min-height: 164px;
+    padding: 12px 0;
+  }
+  .hero img {
+    max-width: 330px;
+  }
+  .fields {
+    gap: 19px;
+  }
+  .summary {
+    gap: 14px;
   }
 }

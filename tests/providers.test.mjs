@@ -21,6 +21,7 @@ function database() {
   sqlite.exec(readFileSync("migrations/0001.sql", "utf8"));
   sqlite.exec(readFileSync("migrations/0002.sql", "utf8"));
   sqlite.exec(readFileSync("migrations/0003.sql", "utf8"));
+  sqlite.exec(readFileSync("migrations/0004.sql", "utf8"));
   return {
     prepare(sql) {
       const statement = sqlite.prepare(sql);
@@ -38,6 +39,28 @@ function database() {
     close: () => sqlite.close(),
   };
 }
+
+test("fee-inclusive migration preserves prior deposits, outstanding sessions and unique IDs", () => {
+  const db = new DatabaseSync(":memory:");
+  for (const file of ["0001", "0002", "0003"])
+    db.exec(readFileSync("migrations/" + file + ".sql", "utf8"));
+  db.exec(
+    "INSERT INTO deposits VALUES ('a','owner',1000,1061,0,100,'cs_a',101), ('b','owner',500,546,0,111,'cs_b',NULL)",
+  );
+  const rows = () => db.prepare("SELECT * FROM deposits ORDER BY id").all();
+  const previous = rows();
+  db.exec(readFileSync("migrations/0004.sql", "utf8"));
+  assert.deepEqual(rows(), previous);
+  assert.throws(() =>
+    db.exec(
+      "INSERT INTO deposits VALUES ('c','owner',455,500,0,112,'cs_a',NULL)",
+    ),
+  );
+  db.exec(
+    "INSERT INTO deposits VALUES ('c','owner',455,500,0,112,'cs_c',NULL)",
+  );
+  db.close();
+});
 
 test("signed payment, replay protection, X callback identity and guest spending", async (t) => {
   const origin = "https://thread.example";
@@ -92,7 +115,7 @@ test("signed payment, replay protection, X callback identity and guest spending"
         deposit = data.get("metadata[deposit]");
         assert.equal(
           data.get("line_items[0][price_data][unit_amount]"),
-          "1061",
+          "1000",
         );
         assert.equal(
           data.get("success_url"),
@@ -104,8 +127,12 @@ test("signed payment, replay protection, X callback identity and guest spending"
           url: "https://checkout.stripe.com/credit",
         });
       }
+      assert.match(
+        data.get("line_items[0][price_data][product_data][description]"),
+        /0.59 AI budget .*0.41 fees.*output tokens/,
+      );
       id = data.get("metadata[thread]");
-      assert.equal(data.get("line_items[0][price_data][unit_amount]"), "145");
+      assert.equal(data.get("line_items[0][price_data][unit_amount]"), "100");
       return Response.json({
         id: "cs_123",
         livemode: false,
@@ -118,17 +145,35 @@ test("signed payment, replay protection, X callback identity and guest spending"
     (
       await post("/api/checkout", {
         prompt: "Public?",
-        budget: 100,
+        total: 100,
         handle: "alice",
         model: "dynamic/anything",
       })
     ).status,
     400,
   );
+  for (const invalid of [
+    { total: 49 },
+    { total: 2501 },
+    { total: 111.5 },
+    { budget: 100 },
+    { total: 15, funding: "credit" },
+  ]) {
+    assert.equal(
+      (
+        await post("/api/checkout", {
+          handle: "alice",
+          prompt: "Test",
+          ...invalid,
+        })
+      ).status,
+      400,
+    );
+  }
   const checkout = await post("/api/checkout", {
     model: "anthropic/claude-opus-5.6",
     prompt: "Public?",
-    budget: 100,
+    total: 100,
     handle: "@alice",
   });
   assert.equal(checkout.status, 200);
@@ -148,7 +193,7 @@ test("signed payment, replay protection, X callback identity and guest spending"
           id: "cs_123",
           livemode: false,
           currency: "usd",
-          amount_total: 145,
+          amount_total: 100,
           metadata: { thread: id },
           ...overrides,
         },
@@ -182,10 +227,11 @@ test("signed payment, replay protection, X callback identity and guest spending"
   const thread = await (await handle(path)).json();
   assert.equal(thread.spent, 440);
   assert.equal(thread.total, undefined);
+  assert.equal(thread.budget, 59);
   const receipt = checkout.headers.get("set-cookie").split(";")[0];
   const get = (url, session) =>
     handle(url, { headers: { cookie: session } }).then((r) => r.json());
-  assert.equal((await get(path, receipt)).total, 145);
+  assert.equal((await get(path, receipt)).total, 100);
   assert.equal(
     (await get("/api/account", receipt)).threads[0].prompt,
     "Public?",
@@ -215,21 +261,21 @@ test("signed payment, replay protection, X callback identity and guest spending"
     "top-ups require signed matching payment and allocate credit at most once",
     async () => {
       assert.equal(
-        (await post("/api/topup", { credits: 1000 }, receipt)).status,
+        (await post("/api/topup", { total: 1000 }, receipt)).status,
         401,
       );
       assert.equal(
-        (await post("/api/topup", { credits: 1 }, cookie)).status,
+        (await post("/api/topup", { total: 1 }, cookie)).status,
         400,
       );
       assert.equal(
-        (await post("/api/topup", { credits: 1000 }, cookie)).status,
+        (await post("/api/topup", { total: 1000 }, cookie)).status,
         200,
       );
       assert.ok(deposit);
       const charge = {
         metadata: { deposit },
-        amount_total: 1061,
+        amount_total: 1000,
         id: "cs_deposit",
       };
       assert.equal((await event({ ...charge, amount_total: 1 })).status, 400);
@@ -242,11 +288,11 @@ test("signed payment, replay protection, X callback identity and guest spending"
       assert.equal((await account()).balance, 0);
       assert.equal((await event(charge)).status, 200);
       assert.equal((await event(charge)).status, 200);
-      assert.equal((await account()).balance, 1000);
+      assert.equal((await account()).balance, 941);
       const purchase = {
         funding: "credit",
         model: "anthropic/claude-opus-5.6",
-        budget: 500,
+        total: 500,
         handle: "alice",
         prompt: "Paid from credit",
       };
@@ -257,9 +303,10 @@ test("signed payment, replay protection, X callback identity and guest spending"
       const results = await Promise.all([buy(key), buy(crypto.randomUUID())]);
       assert.deepEqual(results.map((r) => r.status).sort(), [200, 402]);
       const funded = await account();
-      assert.equal(funded.balance, 470);
+      assert.equal(funded.balance, 441);
       assert.equal(funded.threads.length, 1);
-      assert.equal(funded.threads[0].total, 530);
+      assert.equal(funded.threads[0].total, 500);
+      assert.equal(funded.threads[0].budget, 471);
       assert.equal(funded.deposits.length, 1);
       const retry = await buy(key);
       assert.equal(retry.status, 200);
@@ -267,7 +314,7 @@ test("signed payment, replay protection, X callback identity and guest spending"
         (await retry.json()).url,
         "/t/" + funded.threads[0].id + "?funded=1",
       );
-      assert.equal((await account()).balance, 470);
+      assert.equal((await account()).balance, 441);
       assert.equal((await get("/api/account", receipt)).balance, 0);
       const publicRow = await get(
         "/api/threads/" + funded.threads[0].id,
@@ -308,7 +355,7 @@ test("hosted preview is browser-bound, expires and never calls paid services", a
     );
   const checkout = await call("/api/checkout", "", {
     handle: "example",
-    budget: 100,
+    total: 100,
     prompt: "Question",
   });
   const cookie = checkout.headers.get("set-cookie").split(";")[0];

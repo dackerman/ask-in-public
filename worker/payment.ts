@@ -1,7 +1,10 @@
 import Stripe from "stripe";
 import { z } from "zod";
 import {
-  cardPrice,
+  topupQuote,
+  estimate,
+  minTotal,
+  maxTotal,
   handlePattern,
   LIMIT,
   money,
@@ -21,7 +24,7 @@ const draft = z.object({
   prompt: z.string().trim().min(1).max(LIMIT),
   funding: z.enum(["card", "credit"]).default("card"),
   allocation: z.string().uuid().optional(),
-  budget: z.number().int().min(10).max(2500),
+  total: z.number().int().min(minTotal(true)).max(maxTotal),
 });
 const stripe = (env: Env) =>
   new Stripe(env.STRIPE_SECRET_KEY, {
@@ -98,19 +101,18 @@ export async function topup(
   const input = z
     .object({
       expectedUser: z.string().optional(),
-      credits: z.number().int().min(500).max(5000),
+      total: z.number().int().min(500).max(5000),
     })
     .safeParse(await body(req));
-  requireThat(input.success, 400, "Choose $5 to $50 in credit.");
+  requireThat(input.success, 400, "Choose a total from $5 to $50.");
   requireThat(
     input.data.expectedUser === undefined ||
       input.data.expectedUser === (currentUser ?? null),
     409,
     "Your signed-in account changed. Refresh before continuing.",
   );
-  const { credits } = input.data;
-  const total = cardPrice(credits),
-    id = crypto.randomUUID();
+  const { total, credits, processing } = topupQuote(input.data.total);
+  const id = crypto.randomUUID();
   await env.DB.prepare(
     "INSERT INTO deposits(id,sponsor,credits,total,demo,created,paid) VALUES(?,?,?,?,?,?,?)",
   )
@@ -123,7 +125,10 @@ export async function topup(
         id,
         total,
         money(credits) + " in Ask in Public credit",
-        "For sponsoring public AI conversations on this account. Includes card processing. No automatic reloads.",
+        money(total) +
+          " total includes " +
+          money(processing) +
+          " processing. For sponsoring public AI conversations. No automatic reloads.",
         true,
       );
   return Response.json({ url });
@@ -142,7 +147,7 @@ export async function checkout(
   requireThat(
     input.success,
     400,
-    "Check your prompt, X username and budget ($0.10–$25).",
+    "Check your prompt, X username and total including fees.",
   );
   requireThat(
     input.data.expectedUser === undefined ||
@@ -150,7 +155,14 @@ export async function checkout(
     409,
     "Your signed-in account changed. Refresh before continuing.",
   );
-  const { prompt, handle, budget } = input.data;
+  const { prompt, handle, total } = input.data;
+  const credit = input.data.funding === "credit";
+  requireThat(
+    total >= minTotal(credit),
+    400,
+    "The minimum card total is $0.50.",
+  );
+  const { budget } = quote(total, credit);
   const model = modelById(input.data.model);
   requireThat(model, 400, "Choose a supported model.");
   requireThat(
@@ -158,8 +170,6 @@ export async function checkout(
     400,
     "Increase the cap or shorten your prompt to leave room for an answer.",
   );
-  const credit = input.data.funding === "credit";
-  const { total } = quote(budget, credit);
   const allocation = credit ? input.data.allocation : null;
   const prior = async () =>
     env.DB.prepare(
@@ -234,12 +244,20 @@ export async function checkout(
     }
     return funded(id, sessionPreview?.cookie ?? browser?.cookie);
   }
+  const forecast = estimate(budget, model, prompt);
   const url = await paymentLink(
     env,
     id,
     total,
     "Public " + model.name + " thread for @" + user.handle,
-    "Prepaid AI budget plus service and payment fees. The opening prompt and all replies will be public.",
+    money(budget) +
+      " AI budget + " +
+      money(total - budget) +
+      " fees. Estimated " +
+      forecast.exchanges +
+      " replies (" +
+      forecast.output.toLocaleString("en-US") +
+      " output tokens including reasoning). Length varies. Prompts and answers are public.",
   );
   return Response.json(
     { url },

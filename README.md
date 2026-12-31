@@ -8,7 +8,7 @@ The hosted service uses Stripe for one-off payments and prepaid credit, X for re
 
 ## Sponsor a conversation
 
-1. [Write a starting prompt](https://askinpublic.com/sponsor), choose a model, enter an X handle and set a maximum AI spend for that conversation. Review the fees before committing.
+1. [Write a starting prompt](https://askinpublic.com/sponsor), choose a model, enter an X handle and set a total including fees for that conversation. Review the fees before committing.
 2. Pay once by card or [sign in and buy credit](https://askinpublic.com/account). Only the invited X account can continue the conversation. Send your guest the archive link yourself.
 3. The opening question is the archive title. Anyone can watch answers stream in, read the complete exchange and inspect each model request. Sponsors can see the purchase price and link back to their other threads.
 
@@ -23,7 +23,7 @@ npm ci
 npm run dev
 ```
 
-Open the loopback URL printed by Vite. Leave `.dev.vars` absent. Missing-secret warnings are expected in demo mode. Open **Sponsor a thread**, try an example, enter an X handle, review and create the demo thread. Select **Try as @username** to test the invited guest. This mode simulates X, Stripe and the model, including usage. D1, access checks, the budget ledger and the UI run locally. Keep the dev server on loopback.
+Open the loopback URL printed by Vite. Leave `.dev.vars` absent. Missing-secret warnings are expected in demo mode. Open **Sponsor a thread**, try an example, enter an X handle and create the demo thread. Select **Try as @username** to test the invited guest. This mode simulates X, Stripe and the model, including usage. D1, access checks, the budget ledger and the UI run locally. Keep the dev server on loopback.
 
 ```sh
 npm test
@@ -75,13 +75,17 @@ Select the AI model in Summary. The server validates it before checkout, records
 
 ## Credit ledger
 
-Signed-in sponsors can purchase $5, $10, $25 or $50 in service credit. The card fee applies at purchase time. A $10 top-up costs $10.61. Funding a thread with a $1 AI cap takes $1.10 from that balance, leaving $8.90 available for other threads. Unspent allocations remain on the thread. Credit cannot be cashed out or transferred to another account.
+Signed-in sponsors can pay $5, $10, $25 or $50 to add credit. A $10 payment includes 59¢ of processing and adds $9.41 in credit. A $1 thread uses exactly $1 from that balance and leaves $8.41 available. Unspent allocations remain on the thread. Credit cannot be cashed out or transferred to another account.
 
 A cleared deposit is counted once by its unique Checkout session. The available amount is the sum of paid deposits minus funded credit allocations. The conditional insert in `worker/payment.ts` checks this balance and reserves the entire allocation in a single SQL statement. An allocation ID scoped to the sponsor deduplicates retries. The private APIs derive ownership from the session or browser receipt. They never accept an account ID as authority.
 
 ## Cost model
 
-Budgets are USD 0.10–25.00. The checkout price adds the Cloudflare 5% credit purchase fee rounded up to cents and 5¢ for hosting and X access, then grosses up for an estimated US domestic card fee of 2.9% plus 30¢. Round up to cents with a 50¢ floor. A $1 budget costs $1.45. The service amount is a flat estimate. Review actual processor terms, international fees, tax, lookup volume and hosting costs before launch. No recurring billing or automatic top-ups.
+The amount selected is the final charge or maximum allocation, including fees. Totals range from 50¢ to $25 by card or 16¢ to $25 from credit. Both checkout endpoints accept `total` in whole USD cents and compute the allowance on the server. The card button goes straight to Stripe Checkout. The credit button immediately starts a thread.
+
+For a card payment, subtract 30¢ plus 2.9% of the total rounded up to a cent. A thread also reserves 5¢ for hosting and X lookups. Multiply what remains by 20/21 and round down to find the largest whole-cent AI budget that fits with the 5% Cloudflare fee. Any remaining cent is shown as part of fees. A $1 thread funds 59¢ of AI by card or 90¢ from existing credit. The service amount is a flat estimate. Review actual processor terms, international fees, tax, lookup volume and hosting costs before launch. No recurring billing or automatic top-ups.
+
+The estimate uses the chosen model’s uncached input and output rates. It approximates the opening prompt at four UTF-8 bytes per token, 100 tokens per follow-up and 1,000 output tokens per answer including reasoning. It counts the growing conversation on each turn and stops at the estimated transcript or budget limit. This is an illustrative workload. Caching, response length, reasoning, language, media and history size affect the actual number of replies.
 
 The ledger uses integer microdollars. The Gemini Neon rate snapshot is $3 per million input tokens, $0.15 for cached input and $15 for output including reasoning. The full prior transcript counts toward each turn. The output cap reserves room for previous token counts, new input bytes and framing, with 256–8,192 output tokens. Debits cannot exceed the remaining budget. The operator absorbs failures and any estimate overruns. A transcript closes when the next request cannot fit or the serialized history passes 160 KB to stay below long-context tiers. Unused credit stays on the thread. There is no automated refund, transfer or dispute workflow.
 

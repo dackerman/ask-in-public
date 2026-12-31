@@ -246,12 +246,12 @@ export function Info({
             <div>
               <b>Prepaid in US dollars</b>
               <p>
-                We add 5% for Cloudflare credits, rounded up to the nearest
-                cent, plus 5¢ for hosting and X lookups. We estimate US card
-                processing at 2.9% + 30¢, rounded up. Minimum total is 50¢. Fees
-                may differ from actual costs. With prepaid credit, processing
-                applies once per purchase. Each thread then uses only its AI
-                cap, Cloudflare fee and 5¢ service fee.
+                Your total includes every fee. For cards we reserve 2.9% plus
+                30¢, rounded up, for estimated processing. When you buy credit,
+                you pay that fee once. Each thread reserves 5¢ for hosting and X
+                access, then uses the largest whole-cent AI budget that fits
+                with a 5% Cloudflare fee. Rounding can leave one extra cent in
+                fees.
               </p>
             </div>
           </section>

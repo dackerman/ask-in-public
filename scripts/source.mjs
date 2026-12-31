@@ -30,6 +30,7 @@ const files = [
   "migrations/0001.sql",
   "migrations/0002.sql",
   "migrations/0003.sql",
+  "migrations/0004.sql",
   "worker/account.ts",
   "scripts/source.mjs",
   "tests/core.test.ts",

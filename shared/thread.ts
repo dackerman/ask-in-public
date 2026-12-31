@@ -1,20 +1,62 @@
+import type { Model } from "./models.ts";
 export const LIMIT = 2000;
 export const handlePattern = /^@?[a-zA-Z0-9_]{1,15}$/;
 
-// Checkout uses integer cents. AI usage uses integer microdollars.
-export const cardPrice = (subtotal: number) =>
-  Math.max(50, Math.ceil(((subtotal + 30) * 1000) / 971));
-export function quote(budget: number, credit = false) {
+// All submitted amounts are final USD cents. Usage is in microdollars.
+export const minTotal = (credit: boolean) => (credit ? 16 : 50);
+export const maxTotal = 2500;
+export const transcriptLimit = 160000;
+const cardFee = (total: number) => 30 + Math.ceil((total * 29) / 1000);
+export function topupQuote(total: number) {
+  if (!Number.isSafeInteger(total) || total < 500 || total > 5000)
+    throw new RangeError("Invalid top-up");
+  const processing = cardFee(total);
+  return { total, processing, credits: total - processing };
+}
+export function quote(total: number, credit = false) {
+  if (
+    !Number.isSafeInteger(total) ||
+    total < minTotal(credit) ||
+    total > maxTotal
+  )
+    throw new RangeError("Invalid thread total");
+  const processing = credit ? 0 : cardFee(total);
   const service = 5;
+  const net = total - processing - service;
+  // Largest whole-cent AI allowance whose 5% gateway cost fits the cap.
+  const budget = Math.floor((net * 20) / 21);
   const gatewayFee = Math.ceil(budget / 20);
-  const subtotal = budget + service + gatewayFee;
-  const total = credit ? subtotal : cardPrice(subtotal);
-  return {
-    service,
-    gatewayFee,
-    processing: total - budget - service - gatewayFee,
-    total,
-  };
+  const rounding = net - budget - gatewayFee;
+  return { total, budget, service, processing, gatewayFee, rounding };
+}
+
+// A planning example, not a token entitlement. Count the uncached history
+// again each turn. Stop at the same approximate transcript size as the Worker.
+export function estimate(budget: number, model: Model, prompt = "") {
+  const openingBytes = new TextEncoder().encode(prompt.trim()).length;
+  let input = (openingBytes ? Math.ceil(openingBytes / 4) : 100) + 64;
+  let remaining = budget * 10000;
+  let bytes = 0,
+    exchanges = 0,
+    output = 0;
+  const reply = 1000,
+    followUp = 100;
+  while (bytes <= transcriptLimit) {
+    const tokens = Math.min(
+      reply,
+      Math.floor((remaining - input * model.input) / model.output),
+    );
+    if (tokens < 256) break;
+    remaining -= Math.ceil(input * model.input + tokens * model.output);
+    bytes +=
+      (exchanges === 0 && openingBytes ? openingBytes : followUp * 4) +
+      tokens * 4 +
+      300;
+    exchanges++;
+    output += tokens;
+    input += tokens + followUp + 8;
+  }
+  return { exchanges, output, contextLimited: bytes > transcriptLimit };
 }
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
 export const precise = (micro: number) =>

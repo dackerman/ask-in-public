@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { models } from "../shared/models";
-import { cardPrice, money, quote, type Identity } from "../shared/thread";
+import { topupQuote, money, quote, type Identity } from "../shared/thread";
 import { ModelIcon, type Panel } from "./components";
 
 const steps = [
@@ -59,7 +59,7 @@ export function Landing({
 }) {
   const [index, change] = useState(0);
   const [question, answer, followup, last] = examples[index];
-  const deduction = quote(100, true).total;
+  const topup = topupQuote(1000);
   return (
     <main className="landing">
       <section className="intro">
@@ -132,9 +132,9 @@ export function Landing({
         <div>
           <h2>Pay for a thread or stock up.</h2>
           <p>
-            Set a cap from 10¢ to $25 for AI usage. We add 5% for Cloudflare
-            credits, rounded up to the cent, and 5¢ per thread for hosting and X
-            access.
+            Choose a total up to $25. Fees are included. See the AI budget and
+            estimated number of exchanges before you pay. The minimum is 50¢ by
+            card or 16¢ from credit.
           </p>
           <p>
             Split one credit purchase across several threads. You pay card
@@ -145,18 +145,18 @@ export function Landing({
           </button>
         </div>
         <div className="card">
-          <h3>One thread with a $1 AI cap</h3>
+          <h3>What does a $1 thread buy?</h3>
           <div className="row">
-            Pay by card <b>{money(quote(100).total)}</b>
+            AI budget by card <b>{money(quote(100).budget)}</b>
           </div>
           <div className="row">
-            Use prepaid credit <b>{money(deduction)}</b>
+            AI budget from credit <b>{money(quote(100, true).budget)}</b>
           </div>
           <div className="row">
-            Buy $10 in credit for <b>{money(cardPrice(1000))}</b>
+            Credit from a $10 top-up <b>{money(topup.credits)}</b>
           </div>
           <div className="row">
-            Credit left after one thread <b>{money(1000 - deduction)}</b>
+            Credit left after a $1 thread <b>{money(topup.credits - 100)}</b>
           </div>
           {!me?.preview && (
             <a href="/account" className="link">

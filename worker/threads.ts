@@ -1,5 +1,10 @@
 import { modelById, defaultModel } from "../shared/models.ts";
-import { LIMIT, type Thread, type Turn } from "../shared/thread.ts";
+import {
+  LIMIT,
+  transcriptLimit,
+  type Thread,
+  type Turn,
+} from "../shared/thread.ts";
 import { allowance, answer, type Sink } from "./model.ts";
 import { Problem, requireThat, now } from "./lib.ts";
 type Row = Omit<Thread, "turns" | "busy" | "canReply" | "closed" | "demo"> & {
@@ -36,7 +41,7 @@ function threadModel(row: Row) {
 function closed(row: Row, turns: Turn[]) {
   const model = threadModel(row);
   if (!model) return "This model is no longer available.";
-  if (new TextEncoder().encode(row.turns).length > 160000)
+  if (new TextEncoder().encode(row.turns).length > transcriptLimit)
     return "This thread has reached its context limit.";
   if (allowance(turns, "", row.budget * 10000 - row.spent, model) < 256)
     return "The remaining budget cannot cover another turn with the full transcript.";

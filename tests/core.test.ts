@@ -2,22 +2,54 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { charge, allowance, answer } from "../worker/model.ts";
 import { models } from "../shared/models.ts";
-import { quote, precise, history } from "../shared/thread.ts";
+import {
+  quote,
+  estimate,
+  minTotal,
+  maxTotal,
+  topupQuote,
+  precise,
+  history,
+} from "../shared/thread.ts";
 import { hash } from "../worker/lib.ts";
 import worker from "../worker/index.ts";
 
 test("integer quotes, minimum and rate accounting", () => {
-  assert.deepEqual(quote(10), {
-    service: 5,
-    gatewayFee: 1,
-    processing: 34,
-    total: 50,
+  assert.equal(quote(50).budget, 12);
+  assert.equal(quote(16, true).budget, 10);
+  assert.equal(quote(100).budget, 59);
+  assert.equal(quote(100, true).budget, 90);
+  assert.deepEqual(topupQuote(500), {
+    total: 500,
+    credits: 455,
+    processing: 45,
   });
-  assert.equal(quote(100).total, 145);
-  for (let i = 10; i <= 2500; i++) {
-    const { total, processing, service, gatewayFee } = quote(i);
-    assert.equal(total, processing + service + gatewayFee + i);
-    assert.ok(total >= 50 && total * 0.971 - 30 >= i + 5 - 1e-9);
+  assert.deepEqual(topupQuote(1000), {
+    total: 1000,
+    credits: 941,
+    processing: 59,
+  });
+  for (const credit of [true, false]) {
+    assert.throws(() => quote(minTotal(credit) - 1, credit));
+    assert.throws(() => quote(maxTotal + 1, credit));
+    assert.throws(() => quote(100.5, credit));
+    for (let i = minTotal(credit); i <= maxTotal; i++) {
+      const { total, processing, service, gatewayFee, rounding, budget } =
+        quote(i, credit);
+      assert.equal(total, i);
+      assert.equal(
+        total,
+        processing + service + gatewayFee + budget + rounding,
+      );
+      assert.ok(rounding === 0 || rounding === 1);
+      assert.equal(processing, credit ? 0 : Math.ceil((i * 29) / 1000) + 30);
+      assert.equal(gatewayFee, Math.ceil(budget / 20));
+      assert.ok(
+        budget >= 10 &&
+          budget + 1 + Math.ceil((budget + 1) / 20) + service + processing >
+            total,
+      );
+    }
   }
   assert.equal(charge(1000, 200, 300), 6930);
   assert.equal(precise(1000000), "$1.00");
@@ -173,3 +205,16 @@ for (const chunkSize of [9, 4096])
     assert.equal(result.cost, 600);
     assert(!JSON.stringify(result).includes("private analysis"));
   });
+
+test("estimates account for the model, prompt, growing history and thread size", () => {
+  const basic = estimate(quote(100).budget, models[0]);
+  assert.equal(basic.exchanges, 15);
+  assert.equal(basic.output, 15000);
+  assert.ok(estimate(59, models[4]).output < basic.output);
+  assert.ok(estimate(59, models[0], "🌖".repeat(1000)).output < basic.output);
+  assert.ok(estimate(90, models[0]).exchanges > basic.exchanges);
+  for (const model of models) {
+    assert.ok(estimate(10, model, "X").exchanges >= 1);
+    assert.ok(estimate(2300, model).contextLimited);
+  }
+});
