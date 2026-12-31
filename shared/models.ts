@@ -5,7 +5,7 @@ export const models = [
     id: "google/gemini-4-neon",
     name: "Gemini 4 Neon",
     company: "Google",
-    route: "google-ai-studio",
+    route: "google-vertex-ai",
     input: 3,
     cached: 0.15,
     output: 15,

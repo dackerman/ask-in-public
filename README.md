@@ -42,7 +42,7 @@ The [server allowlist](shared/models.ts) includes current flagship reasoning fam
 
 | Model            | AI Gateway route | Input | Cached | Output |
 | ---------------- | ---------------- | ----: | -----: | -----: |
-| Gemini 4 Neon    | google-ai-studio |     3 |   0.15 |     15 |
+| Gemini 4 Neon    | google-vertex-ai |     3 |   0.15 |     15 |
 | Gemini 4 Carbon  | google-ai-studio |     4 |    0.2 |     20 |
 | Gemini 4 Argon   | google-ai-studio |     4 |    0.2 |     20 |
 | Claude Opus 5.6  | anthropic        |     4 |    0.2 |     20 |
