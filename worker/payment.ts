@@ -18,6 +18,16 @@ const stripe = (env: Env) =>
     maxNetworkRetries: 1,
   });
 
+function liveMode(env: Env) {
+  const key = env.STRIPE_SECRET_KEY;
+  requireThat(
+    /^(sk|rk)_(live|test)_/.test(key),
+    503,
+    "Stripe is not configured for checkout.",
+  );
+  return /^(sk|rk)_live_/.test(key);
+}
+
 export async function checkout(req: Request, env: Env, demo: boolean) {
   const input = draft.safeParse(await body(req));
   requireThat(
@@ -28,6 +38,7 @@ export async function checkout(req: Request, env: Env, demo: boolean) {
   const { prompt, handle, budget } = input.data;
   const model = modelById(input.data.model);
   requireThat(model, 400, "Choose a supported model.");
+  const live = !demo && liveMode(env);
   const user = await lookup(env, handle.replace(/^@/, ""), demo);
   const sessionPreview =
     env.PUBLIC_PREVIEW === "1" ? await previewSession(req) : null;
@@ -88,7 +99,11 @@ export async function checkout(req: Request, env: Env, demo: boolean) {
     },
     { idempotencyKey: id },
   );
-  requireThat(session.url, 502, "Could not open Stripe Checkout.");
+  requireThat(
+    session.url && session.livemode === live,
+    502,
+    "Could not open Stripe Checkout.",
+  );
   await env.DB.prepare("UPDATE threads SET checkout=? WHERE id=?")
     .bind(session.id, id)
     .run();
@@ -115,6 +130,11 @@ export async function webhook(req: Request, env: Env, ctx: ExecutionContext) {
   ) {
     const s = event.data.object;
     if (s.payment_status === "paid" && s.metadata?.thread) {
+      requireThat(
+        event.livemode === liveMode(env) && s.livemode === event.livemode,
+        400,
+        "Payment mode does not match checkout.",
+      );
       const id = s.metadata.thread;
       const row = await find(env, id, false);
       requireThat(

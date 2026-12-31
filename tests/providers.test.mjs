@@ -80,6 +80,7 @@ test("signed payment, replay protection, X callback identity and guest spending"
       assert.equal(data.get("line_items[0][price_data][unit_amount]"), "145");
       return Response.json({
         id: "cs_123",
+        livemode: false,
         url: "https://checkout.stripe.com/test",
       });
     }
@@ -110,12 +111,14 @@ test("signed payment, replay protection, X callback identity and guest spending"
   const event = async (overrides = {}, secret = env.STRIPE_WEBHOOK_SECRET) => {
     const payload = JSON.stringify({
       id: "evt_123",
+      livemode: false,
       type: "checkout.session.completed",
       data: {
         object: {
           mode: "payment",
           payment_status: "paid",
           id: "cs_123",
+          livemode: false,
           currency: "usd",
           amount_total: 145,
           metadata: { thread: id },
@@ -134,6 +137,11 @@ test("signed payment, replay protection, X callback identity and guest spending"
     });
   };
   assert.equal((await event({}, "whsec_wrong")).status, 400);
+  assert.equal((await event({ livemode: true })).status, 400);
+  env.STRIPE_SECRET_KEY = "rk_live_dummy";
+  assert.equal((await event()).status, 400);
+  assert.equal((await handle(path)).status, 404);
+  env.STRIPE_SECRET_KEY = "rk_test_dummy";
   assert.equal((await event({ amount_total: 10 })).status, 400);
   assert.equal((await event({ currency: "eur" })).status, 400);
   assert.equal((await event({ id: "cs_other" })).status, 400);
