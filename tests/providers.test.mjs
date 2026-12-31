@@ -6,6 +6,16 @@ import { readFileSync } from "node:fs";
 import Stripe from "stripe";
 import worker from "../worker/index.ts";
 
+import { finish } from "../worker/threads.ts";
+function context(env) {
+  return {
+    exports: {
+      Conversation: {
+        getByName: () => ({ enqueue: (job) => finish(env, job) }),
+      },
+    },
+  };
+}
 function database() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(readFileSync("migrations/0001.sql", "utf8"));
@@ -55,8 +65,7 @@ test("signed payment, replay protection, X callback identity and guest spending"
     STRIPE_WEBHOOK_SECRET: "whsec_dummy",
   };
   t.after(() => env.DB.close());
-  const tasks = [];
-  const ctx = { waitUntil: (p) => tasks.push(p) };
+  const ctx = context(env);
   const handle = (path, options) =>
     worker.fetch(new Request(origin + path, options), env, ctx);
   const post = (path, data, cookie = "") =>
@@ -149,7 +158,7 @@ test("signed payment, replay protection, X callback identity and guest spending"
   assert.equal((await handle(path)).status, 404);
   assert.equal((await event()).status, 200);
   assert.equal((await event()).status, 200);
-  await Promise.all(tasks);
+
   assert.equal(generations, 1);
   const thread = await (await handle(path)).json();
   assert.equal(thread.spent, 440);
@@ -199,7 +208,7 @@ test("hosted preview is browser-bound, expires and never calls paid services", a
         body: JSON.stringify(data),
       }),
       env,
-      {},
+      context(env),
     );
   const checkout = await call("/api/checkout", "", {
     handle: "example",

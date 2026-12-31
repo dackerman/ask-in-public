@@ -1,5 +1,5 @@
-import { bindings, defineConfig } from "cf/config";
-import * as entrypoint from "./worker/index.ts" with { type: "cf-worker" };
+import { bindings, defineConfig, exports } from "cf/config";
+import * as entrypoint from "./worker/entry.ts" with { type: "cf-worker" };
 
 // A preview build cannot access provider credentials.
 const preview = process.env.PUBLIC_PREVIEW === "1";
@@ -9,6 +9,7 @@ export default defineConfig((ctx) => ({
   worker: {
     name: "trusted-ai-answers",
     entrypoint,
+    exports: { Conversation: exports.durableObject({ storage: "sqlite" }) },
     compatibilityDate: "2026-12-30",
     compatibilityFlags: ["nodejs_compat"],
     assets: {

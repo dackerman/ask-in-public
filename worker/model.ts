@@ -1,6 +1,12 @@
 import { createAI } from "agents/models/ai-sdk";
 import { type Model, defaultModel, gateway } from "../shared/models.ts";
-import { generateText } from "ai";
+import { streamText } from "ai";
+import { mediaBinding } from "./media.ts";
+import type { Attachment } from "../shared/thread.ts";
+export type Sink = {
+  delta: (text: string) => void;
+  file: (type: string, bytes: Uint8Array, offset: number) => Attachment;
+};
 import { history, type Turn } from "../shared/thread.ts";
 import { now, requireThat } from "./lib.ts";
 
@@ -49,6 +55,7 @@ export async function answer(
   remaining: number,
   demo: boolean,
   model: Model = defaultModel,
+  sink?: Sink,
 ): Promise<Turn> {
   const messages = history(turns, question);
   const settings = {
@@ -72,6 +79,12 @@ export async function answer(
         : "**Follow-up received.** This preview now includes " +
           messages.length +
           " public input messages. Open the request details to see exactly how the conversation carries forward.";
+    if (sink) {
+      for (const text of answer.match(/.{1,10}/gs) ?? []) {
+        await new Promise((resolve) => setTimeout(resolve, 65));
+        sink.delta(text);
+      }
+    }
     const input = Math.ceil(JSON.stringify(messages).length / 4),
       output = Math.ceil(answer.length / 4);
     return {
@@ -88,19 +101,37 @@ export async function answer(
       cost: Math.min(remaining, charge(input, 0, output, model)),
     };
   }
-  const ai = createAI({ binding, ...gateway });
-  const result = await generateText({
+  let text = "";
+  const files: Attachment[] = [];
+  const save = (type: string, bytes: Uint8Array) => {
+    requireThat(sink, 502, "Media storage is unavailable.");
+    files.push(sink.file(type, bytes, text.length));
+  };
+  const ai = createAI({ binding: mediaBinding(binding, save), ...gateway });
+  const result = streamText({
+    onError: () => {},
     model: ai(model.id, {
       headers: { "cf-aig-allowed-providers": model.route },
     }),
     messages,
     maxOutputTokens: limit,
     maxRetries: 0,
-    abortSignal: AbortSignal.timeout(90000),
+    abortSignal: AbortSignal.timeout(240000),
   });
-  const { usage, text, finishReason } = result;
+  for await (const part of result.fullStream) {
+    if (part.type === "text-delta") {
+      text += part.text;
+      sink?.delta(part.text);
+    } else if (part.type === "file") {
+      save(part.file.mediaType, part.file.uint8Array);
+    } else if (part.type === "error" || part.type === "abort") {
+      throw new Error("Provider stream interrupted");
+    }
+  }
+  const usage = await result.usage,
+    finishReason = await result.finishReason;
   requireThat(
-    text.trim() && ["stop", "length"].includes(finishReason),
+    (text.trim() || files.length) && ["stop", "length"].includes(finishReason),
     502,
     model.name + " could not return a public answer.",
   );
@@ -111,6 +142,7 @@ export async function answer(
     settings,
     question,
     answer: text,
+    ...(files.length ? { files } : {}),
     input,
     output,
     cached,

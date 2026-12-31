@@ -19,7 +19,25 @@ export function quote(budget: number) {
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
 export const precise = (micro: number) =>
   "$" + (micro / 1e6).toFixed(6).replace(/(\.\d\d)0+$|(?<=\.\d{2,5})0+$/, "$1");
+export type Attachment = {
+  url: string;
+  mediaType: string;
+  size: number;
+  offset: number;
+};
+export type PartialAnswer = {
+  version: number;
+  question: string;
+  answer: string;
+  files: Attachment[];
+};
+export type Update =
+  | { type: "snapshot"; partial: PartialAnswer | null }
+  | { type: "delta"; version: number; text: string }
+  | { type: "file"; version: number; file: Attachment }
+  | { type: "saved" | "failed"; version: number };
 export type Turn = {
+  files?: Attachment[];
   settings: { route: string; input: number; cached: number; output: number };
   question: string;
   answer: string;

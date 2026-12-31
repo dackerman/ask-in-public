@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { modelById, gateway, defaultModel } from "../shared/models";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import Answer from "./Answer";
 import {
   ArrowLeft,
   ArrowUp,
@@ -19,6 +18,8 @@ import {
   precise,
   LIMIT,
   type Thread,
+  type PartialAnswer,
+  type Update,
   type Identity,
 } from "../shared/thread";
 import {
@@ -47,8 +48,28 @@ export default function ThreadView({
   const [sending, setSending] = useState(false);
   const [details, setDetails] = useState<number>();
   const [funded, setFunded] = useState(false);
+  const [starting, startOpening] = useState(false);
   const [waiting, setWaiting] = useState(true);
   const latest = useRef<HTMLDivElement>(null);
+  const [partial, setPartial] = useState<PartialAnswer | null>(null);
+  const [connected, connect] = useState(false);
+  const [interrupted, interrupt] = useState(false);
+  const [clock, tick] = useState(0);
+  const [submitted, submit] = useState<{ version: number; question: string }>();
+  const refresh = useRef(() => {});
+  const active = !!thread?.busy || !!partial;
+  useEffect(() => {
+    if (!active) {
+      tick(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = window.setInterval(
+      () => tick(Math.floor((Date.now() - start) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [active]);
   useEffect(() => {
     const paid = new URLSearchParams(location.search).has("funded");
     if (paid) {
@@ -60,53 +81,159 @@ export default function ThreadView({
       window.history.replaceState(null, "", location.pathname);
     }
     let stopped = false,
-      timer: number | undefined;
+      socket: WebSocket | undefined,
+      retries = 0,
+      seen = -1,
+      seq = 0;
+    let poll: number | undefined,
+      reconnect: number | undefined,
+      paint: number | undefined;
+    let live: PartialAnswer | null = null;
     const start = Date.now();
+    function draw() {
+      if (paint) return;
+      paint = window.setTimeout(() => {
+        paint = undefined;
+        if (!stopped)
+          setPartial(live ? { ...live, files: live.files.slice() } : null);
+      }, 65);
+    }
+    function subscribe() {
+      if (stopped || socket) return;
+      const url = new URL(endpoint + "/live", location.href);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(url);
+      socket = ws;
+      ws.onopen = () => {
+        if (!stopped) {
+          connect(true);
+          retries = 0;
+        }
+      };
+      ws.onmessage = (e) => {
+        if (stopped || ws !== socket) return;
+        const msg: Update = JSON.parse(e.data);
+        if (msg.type === "snapshot") {
+          live =
+            msg.partial && msg.partial.version >= seen ? msg.partial : null;
+          if (live) interrupt(false);
+          draw();
+          void load();
+        } else if (msg.type === "saved" || msg.type === "failed") {
+          if (msg.version < seen) return;
+          if (msg.type === "failed") {
+            live = null;
+            interrupt(true);
+            draw();
+          }
+          void load();
+        } else if (live && live.version === msg.version) {
+          if (msg.type === "delta") live.answer += msg.text;
+          if (msg.type === "file") live.files.push(msg.file);
+          draw();
+        }
+      };
+      ws.onerror = () => ws.close();
+      ws.onclose = () => {
+        if (stopped || ws !== socket) return;
+        connect(false);
+        socket = undefined;
+        reconnect = window.setTimeout(
+          subscribe,
+          Math.min(15000, 800 * 2 ** retries++),
+        );
+        void load();
+      };
+    }
     async function load() {
+      const batch = ++seq;
+      clearTimeout(poll);
       try {
         const next = await request<Thread>(endpoint);
-        if (stopped) return;
+        if (stopped || seq !== batch) return;
+        seen = next.turns.length;
+        const starting =
+          seen === 0 &&
+          !next.busy &&
+          Date.now() - next.paid * 1000 < 7000 &&
+          Date.now() - start < 8000;
+        startOpening(starting);
+        if (!next.busy || seen > (live?.version ?? Infinity)) {
+          live = null;
+          setPartial(null);
+        }
         setThread((current) =>
-          current && current.turns.length > next.turns.length ? current : next,
+          current && current.turns.length > seen ? current : next,
         );
         setFunded(paid);
         setWaiting(false);
         document.title = "Public thread for @" + next.handle + " · Clearthread";
-        if (next.busy || (!next.turns.length && Date.now() - start < 5000))
-          timer = window.setTimeout(load, 2200);
+        if (!socket && !reconnect) subscribe();
+        // Reconcile a missed end event or a connection interrupted mid-stream.
+        if (next.busy || socket?.readyState !== WebSocket.OPEN || starting) {
+          poll = window.setTimeout(
+            load,
+            next.busy ? 3500 : !seen ? 2500 : 8000,
+          );
+        }
       } catch (e) {
-        if (stopped) return;
-        if (paid && Date.now() - start < 30000) {
-          timer = window.setTimeout(load, 1800);
+        if (stopped || seq !== batch) return;
+        if (seen >= 0 || Date.now() - start < (paid ? 60000 : 8000)) {
+          poll = window.setTimeout(load, 1800);
           return;
         }
         setFailure(errorText(e));
         setWaiting(false);
       }
     }
+    refresh.current = () => void load();
+    const focus = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", focus);
     void load();
     return () => {
       stopped = true;
-      clearTimeout(timer);
+      socket?.close();
+      clearTimeout(poll);
+      clearTimeout(reconnect);
+      clearTimeout(paint);
+      document.removeEventListener("visibilitychange", focus);
     };
   }, [endpoint]);
+  useEffect(() => {
+    if (submitted && thread && thread.turns.length > submitted.version) {
+      submit(undefined);
+      setQuestion("");
+      interrupt(false);
+    }
+  }, [submitted, thread]);
   async function send(e: FormEvent) {
     e.preventDefault();
     if (sending || !thread) return;
     setSending(true);
+    interrupt(false);
+    submit({
+      version: thread.turns.length,
+      question: question.trim() || thread.prompt,
+    });
     setFailure("");
     try {
       const updated = await request<Thread>(endpoint, {
         version: thread.turns.length,
         question,
       });
-      setThread(updated);
-      setQuestion("");
+      setThread((old) =>
+        old && old.turns.length > updated.turns.length ? old : updated,
+      );
+      refresh.current();
       requestAnimationFrame(() =>
         latest.current?.scrollIntoView({ block: "start" }),
       );
     } catch (e) {
+      submit(undefined);
       setFailure(errorText(e));
+      refresh.current();
     } finally {
       setSending(false);
     }
@@ -137,6 +264,14 @@ export default function ThreadView({
   const model = t.model === "gemini-4-neon" ? defaultModel : modelById(t.model);
   const modelName = model?.name ?? t.model;
   const preview = t.demo && me?.preview;
+  const current = partial?.version === t.turns.length ? partial : null;
+  const pending = !!current || t.busy || sending || starting;
+  const incoming =
+    current?.question ??
+    submitted?.question ??
+    (!t.turns.length ? t.prompt : "");
+  const lastFailed =
+    interrupted && !pending && submitted?.version === t.turns.length;
   const link = location.origin + location.pathname;
   const turn = details === undefined ? null : t.turns[details];
   const payload =
@@ -167,7 +302,12 @@ export default function ThreadView({
           <ArrowLeft />
           New sponsorship
         </a>
-        <CopyButton value={link} />
+        <div className="watch">
+          <span className={connected ? "online" : "offline"} role="status">
+            {connected ? "Live" : "Connecting…"}
+          </span>
+          <CopyButton value={link} />
+        </div>
       </div>
       <div className="card">
         <div className="row title">
@@ -220,7 +360,7 @@ export default function ThreadView({
           <div
             className="exchange"
             key={i}
-            ref={i === t.turns.length - 1 ? latest : null}
+            ref={!pending && i === t.turns.length - 1 ? latest : null}
           >
             <div className="speaker">
               <UserRound />
@@ -234,24 +374,7 @@ export default function ThreadView({
               {preview ? "Simulated reply" : modelName}
             </div>
             <article>
-              <Markdown
-                remarkPlugins={[remarkGfm]}
-                skipHtml
-                disallowedElements={["img"]}
-                components={{
-                  a: (props) => (
-                    <a
-                      href={props.href}
-                      target="_blank"
-                      rel="noreferrer nofollow"
-                    >
-                      {props.children}
-                    </a>
-                  ),
-                }}
-              >
-                {item.answer}
-              </Markdown>
+              <Answer answer={item.answer} files={item.files} />
             </article>
             {item.truncated && (
               <small>Output limit reached. Ask a follow-up to continue.</small>
@@ -262,20 +385,63 @@ export default function ThreadView({
             </button>
           </div>
         ))}
-        {!t.turns.length && (
-          <div className="exchange">
-            <b>Sponsor’s opening prompt</b>
-            <p className="question">{t.prompt}</p>
+        {(pending || !t.turns.length) && (
+          <div className="exchange" ref={latest}>
+            {incoming && (
+              <>
+                <div className="speaker">
+                  <UserRound />
+                  {t.turns.length ? "@" + t.handle : "Sponsor’s opening prompt"}
+                </div>
+                <p className="question">{incoming}</p>
+              </>
+            )}
+            <div className="speaker">
+              <ModelIcon company={model?.company ?? "AI"} />
+              {preview ? "Simulated reply" : modelName}
+              {pending && <span className="elapsed">{clock}s</span>}
+            </div>
+            {pending ? (
+              current && (current.answer || current.files.length) ? (
+                <article className="streaming" aria-busy="true">
+                  <Answer answer={current.answer} files={current.files} />
+                </article>
+              ) : (
+                <div className="working" role="status">
+                  <i />
+                  <i />
+                  <i />
+                  {clock < 12
+                    ? "Preparing an answer…"
+                    : "Still working · You can leave this tab and come back."}
+                </div>
+              )
+            ) : (
+              <p className="retry-note" role="status">
+                The opening reply was interrupted. Your budget is intact.{" "}
+                {t.canReply
+                  ? "Retry below to use the same prompt."
+                  : "The invited account can sign in to retry."}
+              </p>
+            )}
           </div>
         )}
         <div className="compose">
           {failure && <p role="alert">{failure}</p>}
+          {lastFailed && t.turns.length > 0 && (
+            <p role="alert">
+              The reply was interrupted. No credit was deducted. Send your
+              question again.
+            </p>
+          )}
           {t.closed ? (
             <p>{t.closed}</p>
-          ) : t.busy ? (
-            <span role="status">
-              <LoaderCircle className="spin" /> {modelName} is responding…
-            </span>
+          ) : pending ? (
+            <div className="writing" role="status">
+              {connected
+                ? "Everyone with this link can watch the reply."
+                : "Reconnecting to the live reply…"}
+            </div>
           ) : preview && !t.canReply ? (
             <p>
               This preview is read-only. Only the browser that created it can
@@ -319,9 +485,7 @@ export default function ThreadView({
                     />
                   </div>
                 </>
-              ) : (
-                <p>The opening answer isn’t available yet.</p>
-              )}
+              ) : null}
               <div className="row">
                 <small>
                   Public · {preview ? "Preview guest" : "@" + t.handle}

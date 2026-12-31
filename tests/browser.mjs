@@ -53,7 +53,7 @@ try {
   await page.waitForURL("**/t/**");
   const link = page.url().split("?")[0];
   const path = "/api/threads/" + link.split("/").pop();
-  await page.locator("article").waitFor();
+  await page.locator(".receipt").waitFor();
   assert.equal(await page.locator(".question").innerText(), prompt);
   const other = await browser.newPage({
     baseURL,
@@ -66,13 +66,24 @@ try {
     p.request.post(path, { headers: { origin }, data: reply });
   assert.equal((await post(other)).status(), 403);
   if (!preview) {
-    await other.goto("/api/login?as=other");
+    await other.goto("/api/login?as=other&next=" + new URL(link).pathname);
     assert.equal((await post(other)).status(), 403);
     await page.getByText("Try as @reader_42").click();
   }
+  await other.locator(".online").waitFor();
+  await page.locator(".online").waitFor();
   await page.locator("#reply").fill("Why is this uncertain?");
   await button("Send").click();
-  await page.locator("article").nth(1).waitFor();
+  await Promise.all(
+    [page, other].map(async (tab) => {
+      await tab.locator(".streaming").waitFor();
+      assert.equal(
+        await tab.locator(".question").last().innerText(),
+        "Why is this uncertain?",
+      );
+      await tab.locator(".receipt").nth(1).waitFor();
+    }),
+  );
   await page
     .getByText(/View request/)
     .last()
@@ -87,14 +98,18 @@ try {
   assert.equal(data.messages[0].content, prompt);
   assert.equal(data.messages[2].content, "Why is this uncertain?");
   await page.keyboard.press("Escape");
-  await other.goto(link);
-  await other.locator("article").nth(1).waitFor();
+  assert.equal(
+    await other.locator("article").last().innerText(),
+    await page.locator("article").last().innerText(),
+  );
   assert.equal(await other.locator("#reply").count(), 0);
   assert.equal((await post(page)).status(), 409);
   reply.version = 2;
   assert.equal((await post(page, "https://example.org")).status(), 403);
   const concurrent = await Promise.all([post(page), post(page)]);
   assert.deepEqual(concurrent.map((r) => r.status()).sort(), [200, 409]);
+  await page.close();
+  await other.locator(".receipt").nth(2).waitFor();
   assert.equal((await (await other.request.get(path)).json()).turns.length, 3);
   assert.deepEqual(errors, []);
   console.log(

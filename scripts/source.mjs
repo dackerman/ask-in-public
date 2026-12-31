@@ -3,7 +3,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 // Explicit list. Never publish credentials, dot directories or local data.
 const output = "public/source.zip";
 const files = [
+  "worker/entry.ts",
+  "worker/room.ts",
+  "worker/media.ts",
   "worker/index.ts",
+  "src/Answer.tsx",
   "worker/auth.ts",
   "worker/lib.ts",
   "worker/model.ts",

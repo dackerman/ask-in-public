@@ -33,6 +33,7 @@ export async function checkout(
   env: Env,
   demo: boolean,
   preview: boolean,
+  ctx: ExecutionContext,
 ) {
   const input = draft.safeParse(await body(req));
   requireThat(
@@ -71,7 +72,7 @@ export async function checkout(
     ),
   ]);
   if (demo) {
-    await append(env, await find(env, id, true), undefined, 0);
+    await append(ctx, env, await find(env, id, true), undefined, 0);
     return Response.json(
       { url: "/t/" + id + "?funded=1" },
       sessionPreview
@@ -154,12 +155,21 @@ export async function webhook(req: Request, env: Env, ctx: ExecutionContext) {
       )
         .bind(now(), id)
         .run();
-      if (funded.meta.changes === 1) {
-        ctx.waitUntil(
-          find(env, id, false)
-            .then((t) => append(env, t, undefined, 0))
-            .catch(() => console.error({ event: "initial_answer_failed", id })),
-        );
+      // A redelivered receipt can recover a crash between funding and
+      // scheduling. Never restart a completed or in-flight opening.
+      if (
+        funded.meta.changes === 1 ||
+        (row.version === 0 && row.deadline <= now())
+      ) {
+        const latest = await find(env, id, false);
+        if (latest.version === 0 && latest.deadline <= now()) {
+          try {
+            await append(ctx, env, latest, undefined, 0);
+          } catch (error) {
+            if (!(error instanceof Problem && error.status === 409))
+              throw error;
+          }
+        }
       }
     }
   }

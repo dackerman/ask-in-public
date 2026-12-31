@@ -1,6 +1,6 @@
 import { modelById, defaultModel } from "../shared/models.ts";
 import { LIMIT, type Thread, type Turn } from "../shared/thread.ts";
-import { allowance, answer } from "./model.ts";
+import { allowance, answer, type Sink } from "./model.ts";
 import { Problem, requireThat, now } from "./lib.ts";
 type Row = Omit<Thread, "turns" | "busy" | "canReply" | "closed" | "demo"> & {
   created: number;
@@ -10,6 +10,7 @@ type Row = Omit<Thread, "turns" | "busy" | "canReply" | "closed" | "demo"> & {
   version: number;
   deadline: number;
   checkout: string | null;
+  lease: string | null;
 };
 export async function find(env: Env, id: string, demo: boolean) {
   const row = await env.DB.prepare(
@@ -61,7 +62,15 @@ export function present(row: Row, uid?: string): Thread {
   };
 }
 
+export type Job = {
+  id: string;
+  demo: boolean;
+  lease: string;
+  version: number;
+  question: string;
+};
 export async function append(
+  ctx: ExecutionContext,
   env: Env,
   row: Row,
   uid: string | undefined,
@@ -89,49 +98,61 @@ export async function append(
   );
   const model = threadModel(row);
   requireThat(model, 409, "Unknown model.");
-  const lease = crypto.randomUUID();
+  requireThat(
+    allowance(t.turns, text, t.budget * 10000 - t.spent, model) >= 256,
+    409,
+    "The remaining budget cannot cover this question.",
+  );
+  const lease = "stream-" + crypto.randomUUID();
   const lock = await env.DB.prepare(
     "UPDATE threads SET lease=?,deadline=? WHERE id=? AND version=? AND paid IS NOT NULL AND deadline<=?",
   )
-    .bind(lease, now() + 120, row.id, version, now())
+    .bind(lease, now() + 330, row.id, version, now())
     .run();
   requireThat(lock.meta.changes === 1, 409, "A reply is already in progress.");
+  const job: Job = { id: row.id, lease, version, demo: t.demo, question: text };
   try {
-    const turn = await answer(
-      env.AI,
-      t.turns,
-      text,
-      t.budget * 10000 - t.spent,
-      t.demo,
-      model,
-    );
-    const result = await env.DB.prepare(
-      "UPDATE threads SET lease=NULL,deadline=0,version=version+1,turns=?,spent=spent+? WHERE id=? AND lease=? AND version=?",
-    )
-      .bind(
-        JSON.stringify([...t.turns, turn]),
-        turn.cost,
-        row.id,
-        lease,
-        version,
-      )
-      .run();
-    requireThat(
-      result.meta.changes === 1,
-      409,
-      "This request expired. Refresh to see the latest reply.",
-    );
-  } catch (err) {
-    await env.DB.prepare(
-      "UPDATE threads SET lease=NULL,deadline=0 WHERE id=? AND lease=?",
-    )
-      .bind(row.id, lease)
-      .run();
-    if (err instanceof Problem) throw err;
-    console.error({ event: "generation_failed", id: row.id });
-    throw new Problem(
-      502,
-      "The answer could not be saved. Check the thread before retrying.",
-    );
+    await ctx.exports.Conversation.getByName(row.id).enqueue(job);
+  } catch {
+    await release(env, job);
+    throw new Problem(503, "Could not start the answer. Please retry.");
   }
+}
+export async function release(env: Env, job: Job) {
+  await env.DB.prepare(
+    "UPDATE threads SET lease=NULL,deadline=0 WHERE id=? AND lease=?",
+  )
+    .bind(job.id, job.lease)
+    .run();
+}
+export async function finish(env: Env, job: Job, sink?: Sink) {
+  const { lease, version } = job;
+  const row = await find(env, job.id, job.demo);
+  requireThat(
+    row.lease === lease && row.version === version && row.deadline > now(),
+    409,
+    "Request expired.",
+  );
+  const t = present(row);
+  const model = threadModel(row);
+  requireThat(model, 409, "Unknown model.");
+  const turn = await answer(
+    env.AI,
+    t.turns,
+    job.question,
+    t.budget * 10000 - t.spent,
+    t.demo,
+    model,
+    sink,
+  );
+  const result = await env.DB.prepare(
+    "UPDATE threads SET lease=NULL,deadline=0,version=version+1,turns=?,spent=spent+? WHERE id=? AND lease=? AND version=?",
+  )
+    .bind(JSON.stringify([...t.turns, turn]), turn.cost, row.id, lease, version)
+    .run();
+  requireThat(
+    result.meta.changes === 1,
+    409,
+    "This request expired. Refresh to see the latest reply.",
+  );
 }

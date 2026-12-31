@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
@@ -30,7 +30,7 @@ import {
   type Panel,
 } from "./components";
 import { models, modelById, defaultModel, type Model } from "../shared/models";
-import ThreadView from "./Thread";
+const ThreadView = lazy(() => import("./Thread"));
 import "./style.css";
 
 const questions = [
@@ -444,7 +444,17 @@ function App() {
         </p>
       )}
       {id ? (
-        <ThreadView id={id} me={me} show={show} />
+        <Suspense
+          fallback={
+            <main className="thread">
+              <div className="card" role="status">
+                Opening public thread…
+              </div>
+            </main>
+          }
+        >
+          <ThreadView id={id} me={me} show={show} />
+        </Suspense>
       ) : (
         <Sponsor show={show} me={me} />
       )}

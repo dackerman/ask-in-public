@@ -57,7 +57,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
   const res = preview ? undefined : await auth(req, env, demo, url);
   if (res) return res;
   if (post && path === "/api/checkout")
-    return checkout(req, env, demo, preview);
+    return checkout(req, env, demo, preview, ctx);
   const user = preview ? null : await viewer(req, env, demo);
   if (req.method === "GET" && path === "/api/me") {
     const invitations = user
@@ -76,6 +76,23 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
       invitations,
     });
   }
+  const stream = path.match(
+    /^\/api\/threads\/([a-f0-9-]{36})\/(live|media\/[0-9a-f-]{36})$/,
+  );
+  if (req.method === "GET" && stream) {
+    const [, id, resource] = stream;
+    const row = await find(env, id, demo);
+    requireThat(row.paid, 404, "Awaiting payment confirmation.");
+    if (resource === "live") {
+      requireThat(
+        req.headers.get("Upgrade")?.toLowerCase() === "websocket" &&
+          req.headers.get("Origin") === url.origin,
+        403,
+        "Invalid stream.",
+      );
+    }
+    return ctx.exports.Conversation.getByName(id).fetch(req);
+  }
   const id = path.match(/^\/api\/threads\/([a-f0-9-]{36})$/)?.[1];
   if (id) {
     const row = await find(env, id, demo);
@@ -93,7 +110,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
         })
         .safeParse(await body(req));
       requireThat(input.success, 400, "Invalid reply.");
-      await append(env, row, uid, input.data.version, input.data.question);
+      await append(ctx, env, row, uid, input.data.version, input.data.question);
       return Response.json(present(await find(env, id, demo), uid));
     }
     if (req.method === "GET") return Response.json(present(row, uid));
@@ -121,6 +138,8 @@ export default {
         { status: err instanceof Problem ? err.status : 500 },
       );
     }
+    if (response.status === 101) return response;
+    response = new Response(response.body, response);
     response.headers.set("Cache-Control", "no-store");
     response.headers.set("Referrer-Policy", "no-referrer");
     response.headers.set("X-Content-Type-Options", "nosniff");
