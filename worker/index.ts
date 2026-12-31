@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { auth, previewSession, viewer } from "./auth.ts";
-import { body, Problem, requireThat } from "./lib.ts";
+import { body, hash, Problem, requireThat } from "./lib.ts";
 import { checkout, webhook } from "./payment.ts";
 import { append, find, present } from "./threads.ts";
 
@@ -8,7 +8,19 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
   const url = new URL(req.url),
     path = url.pathname,
     post = req.method === "POST";
-  const preview = env.PUBLIC_PREVIEW === "1";
+  let preview = env.PUBLIC_PREVIEW === "1";
+  // A test card must never let a visitor spend real X or AI credits.
+  // The Stripe webhook uses its own signature instead of the operator token.
+  if (
+    import.meta.env?.PROD &&
+    /^(sk|rk)_test_/.test(env.STRIPE_SECRET_KEY) &&
+    !(post && path === "/api/webhook")
+  ) {
+    const token = req.headers.get("X-Test-Access");
+    if (!token || (await hash(token)) !== env.TEST_ACCESS_HASH) {
+      preview = true;
+    }
+  }
   const demo =
     preview ||
     (import.meta.env?.DEV === true &&

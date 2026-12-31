@@ -98,7 +98,9 @@ Use an account with Workers, static assets and D1. Stage with Stripe test creden
 
    Keep stored provider keys off this gateway. Recheck the provider routes and rates with `npx cf ai-gateway models list --search MODEL_NAME`. Confirm available credit and test each model before enabling live checkout. The service cannot guarantee a sufficient Cloudflare balance or provider access at payment time.
 
-3. Create a [Stripe webhook](https://docs.stripe.com/checkout/fulfillment) at `https://YOUR_HOST/api/webhook` for checkout.session.completed and checkout.session.async_payment_succeeded. Use matching test or live credentials and the endpoint's signing secret. The SDK in the lockfile targets 2026-12-16.endive. Enable USD card payments.
+3. Create a [Stripe webhook](https://docs.stripe.com/checkout/fulfillment) at `https://YOUR_HOST/api/webhook` for checkout.session.completed and checkout.session.async_payment_succeeded. Use matching test or live credentials and the endpoint's signing secret. Grant Checkout Sessions write access to a dedicated restricted key. The SDK in the lockfile targets 2026-12-16.endive. Enable USD card payments.
+
+   With a Stripe test key in a deployed build, visitors get the simulated preview. To exercise test Checkout with real provider credits, set `TEST_ACCESS_HASH` at build time to the base64url SHA-256 digest of a random 32-byte operator token. Send the original token as `X-Test-Access` only to your own Worker API. Stripe sends its normal signed webhook. Keep test data separate from paid data and disable the test endpoint before reusing the same URL for live payments. The header has no effect with live keys.
 
 4. Copy `.dev.vars.example` to `.env.deploy` and fill all six fields. ORIGIN must include https and no trailing slash or path. Keep that file private. Review the dry run before deployment.
 

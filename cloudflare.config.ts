@@ -22,6 +22,7 @@ export default defineConfig((ctx) => ({
     },
     env: {
       PUBLIC_PREVIEW: bindings.text(preview ? "1" : "0"),
+      TEST_ACCESS_HASH: bindings.text(process.env.TEST_ACCESS_HASH ?? ""),
       DB: bindings.d1({
         name: "trusted-answers",
         id:
