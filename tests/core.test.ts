@@ -103,65 +103,73 @@ test("worker fails closed without live secrets", async () => {
 test("PKCE challenge uses base64url", async () => {
   assert.equal((await hash("test")).length, 43);
 });
-test("streams visible text and inline image bytes, excludes hidden reasoning, accounts once", async () => {
-  const frame = (delta: object) => ({ choices: [{ index: 0, delta }] });
-  const packets = [
-    frame({ reasoning_content: "private analysis" }),
-    frame({ content: "Look " }),
-    frame({ content: "here." }),
-    frame({
-      images: [
-        {
-          type: "image_url",
-          image_url: { url: "data:image/png;base64,iVBORw0KGgo=" },
-        },
-      ],
-    }),
-    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-    {
-      choices: [],
-      usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
-    },
-  ];
-  const ai = {
-    run: async (_id: string, input: { stream: boolean }) => {
-      assert.equal(input.stream, true);
-      const data =
-        packets.map((x) => "data: " + JSON.stringify(x) + "\n\n").join("") +
-        "data: [DONE]\n\n";
-      return new Response(
-        new ReadableStream({
-          start(out) {
-            for (let i = 0; i < data.length; i += 9)
-              out.enqueue(new TextEncoder().encode(data.slice(i, i + 9)));
-            out.close();
+for (const chunkSize of [9, 4096])
+  test(`streams text and files in order in ${chunkSize}-byte chunks without exposing reasoning`, async () => {
+    const frame = (delta: object) => ({ choices: [{ index: 0, delta }] });
+    const packets = [
+      frame({ reasoning_content: "private analysis" }),
+      frame({ content: "Look " }),
+      frame({ content: "here." }),
+      frame({
+        images: [
+          {
+            type: "image_url",
+            image_url: { url: "data:image/png;base64,iVBORw0KGgo=" },
           },
-        }),
-        { headers: { "content-type": "text/event-stream" } },
-      );
-    },
-  } as Partial<Ai>;
-  const pieces: string[] = [];
-  const result = await answer(
-    ai as Ai,
-    [],
-    "please",
-    1000000,
-    false,
-    models[0],
-    {
-      delta: (s) => pieces.push(s),
-      file: (mediaType, bytes, offset) => {
-        assert.equal(mediaType, "image/png");
-        assert.equal(bytes.length, 8);
-        return { url: "/media/sample", mediaType, size: bytes.length, offset };
+        ],
+      }),
+      { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      {
+        choices: [],
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
       },
-    },
-  );
-  assert.deepEqual(pieces, ["Look ", "here."]);
-  assert.equal(result.answer, "Look here.");
-  assert.equal(result.files?.length, 1);
-  assert.equal(result.files?.[0].offset, 10);
-  assert.equal(result.cost, 600);
-  assert(!JSON.stringify(result).includes("private analysis"));
-});
+    ];
+    const ai = {
+      run: async (_id: string, input: { stream: boolean }) => {
+        assert.equal(input.stream, true);
+        const data =
+          packets.map((x) => "data: " + JSON.stringify(x) + "\n\n").join("") +
+          "data: [DONE]\n\n";
+        return new Response(
+          new ReadableStream({
+            start(out) {
+              for (let i = 0; i < data.length; i += chunkSize)
+                out.enqueue(
+                  new TextEncoder().encode(data.slice(i, i + chunkSize)),
+                );
+              out.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    } as Partial<Ai>;
+    const pieces: string[] = [];
+    const result = await answer(
+      ai as Ai,
+      [],
+      "please",
+      1000000,
+      false,
+      models[0],
+      {
+        delta: (s) => pieces.push(s),
+        file: (mediaType, bytes, offset) => {
+          assert.equal(mediaType, "image/png");
+          assert.equal(bytes.length, 8);
+          return {
+            url: "/media/sample",
+            mediaType,
+            size: bytes.length,
+            offset,
+          };
+        },
+      },
+    );
+    assert.deepEqual(pieces, ["Look ", "here."]);
+    assert.equal(result.answer, "Look here.");
+    assert.equal(result.files?.length, 1);
+    assert.equal(result.files?.[0].offset, 10);
+    assert.equal(result.cost, 600);
+    assert(!JSON.stringify(result).includes("private analysis"));
+  });

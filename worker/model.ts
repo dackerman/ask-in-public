@@ -103,9 +103,9 @@ export async function answer(
   }
   let text = "";
   const files: Attachment[] = [];
-  const save = (type: string, bytes: Uint8Array) => {
+  const save = (type: string, bytes: Uint8Array, offset = text.length) => {
     requireThat(sink, 502, "Media storage is unavailable.");
-    files.push(sink.file(type, bytes, text.length));
+    files.push(sink.file(type, bytes, offset));
   };
   const ai = createAI({ binding: mediaBinding(binding, save), ...gateway });
   const result = streamText({
