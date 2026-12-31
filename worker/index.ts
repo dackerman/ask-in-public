@@ -56,7 +56,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
   }
   const res = preview ? undefined : await auth(req, env, demo, url);
   if (res) return res;
-  if (post && path === "/api/checkout") return checkout(req, env, demo);
+  if (post && path === "/api/checkout")
+    return checkout(req, env, demo, preview);
   const user = preview ? null : await viewer(req, env, demo);
   if (req.method === "GET" && path === "/api/me") {
     const invitations = user

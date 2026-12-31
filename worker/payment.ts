@@ -28,7 +28,12 @@ function liveMode(env: Env) {
   return /^(sk|rk)_live_/.test(key);
 }
 
-export async function checkout(req: Request, env: Env, demo: boolean) {
+export async function checkout(
+  req: Request,
+  env: Env,
+  demo: boolean,
+  preview: boolean,
+) {
   const input = draft.safeParse(await body(req));
   requireThat(
     input.success,
@@ -40,8 +45,7 @@ export async function checkout(req: Request, env: Env, demo: boolean) {
   requireThat(model, 400, "Choose a supported model.");
   const live = !demo && liveMode(env);
   const user = await lookup(env, handle.replace(/^@/, ""), demo);
-  const sessionPreview =
-    env.PUBLIC_PREVIEW === "1" ? await previewSession(req) : null;
+  const sessionPreview = preview ? await previewSession(req) : null;
   const id = crypto.randomUUID(),
     { total } = quote(budget);
   await env.DB.batch([
