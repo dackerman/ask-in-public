@@ -1,0 +1,214 @@
+// Exercise the production handlers without sending credentials or money.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import Stripe from "stripe";
+import worker from "../worker/index.ts";
+
+function database() {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(readFileSync("migrations/0001.sql", "utf8"));
+  return {
+    prepare(sql) {
+      const statement = sqlite.prepare(sql);
+      return {
+        bind(...params) {
+          return {
+            first: async () => statement.get(...params) ?? null,
+            all: async () => ({ results: statement.all(...params) }),
+            run: async () => ({ meta: statement.run(...params) }),
+          };
+        },
+      };
+    },
+    batch: async (statements) => Promise.all(statements.map((s) => s.run())),
+    close: () => sqlite.close(),
+  };
+}
+
+test("signed payment, replay protection, X callback identity and guest spending", async (t) => {
+  const origin = "https://thread.example";
+  const env = {
+    DB: database(),
+    LIMIT: { limit: async () => ({ success: true }) },
+    ORIGIN: origin,
+    X_CLIENT_ID: "client",
+    X_CLIENT_SECRET: "secret",
+    X_BEARER_TOKEN: "bearer",
+    AI: {
+      async run(id) {
+        assert.equal(id, "anthropic/claude-opus-5.6");
+        generations++;
+        return Response.json({
+          choices: [
+            {
+              message: { role: "assistant", content: "Sample answer" },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+        });
+      },
+    },
+    STRIPE_SECRET_KEY: "sk_test_dummy",
+    STRIPE_WEBHOOK_SECRET: "whsec_dummy",
+  };
+  t.after(() => env.DB.close());
+  const tasks = [];
+  const ctx = { waitUntil: (p) => tasks.push(p) };
+  const handle = (path, options) =>
+    worker.fetch(new Request(origin + path, options), env, ctx);
+  const post = (path, data, cookie = "") =>
+    handle(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", origin, cookie },
+      body: JSON.stringify(data),
+    });
+  let id,
+    generations = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url) === "https://api.x.com/2/users/by/username/alice")
+      return Response.json({ data: { id: "123", username: "Alice" } });
+    if (String(url) === "https://api.x.com/2/oauth2/token")
+      return Response.json({ access_token: "access" });
+    if (String(url) === "https://api.x.com/2/users/me")
+      return Response.json({ data: { id: "123", username: "renamed" } });
+    if (String(url).includes("api.stripe.com/v1/checkout/sessions")) {
+      const data = new URLSearchParams(init.body);
+      id = data.get("metadata[thread]");
+      assert.equal(data.get("line_items[0][price_data][unit_amount]"), "145");
+      return Response.json({
+        id: "cs_123",
+        url: "https://checkout.stripe.com/test",
+      });
+    }
+    throw Error("Unexpected network request");
+  });
+  assert.equal(
+    (
+      await post("/api/checkout", {
+        prompt: "Public?",
+        budget: 100,
+        handle: "alice",
+        model: "dynamic/anything",
+      })
+    ).status,
+    400,
+  );
+  const checkout = await post("/api/checkout", {
+    model: "anthropic/claude-opus-5.6",
+    prompt: "Public?",
+    budget: 100,
+    handle: "@alice",
+  });
+  assert.equal(checkout.status, 200);
+  assert.ok(id);
+  const path = "/api/threads/" + id;
+  assert.equal((await handle(path)).status, 404);
+  const stripe = new Stripe(env.STRIPE_SECRET_KEY);
+  const event = async (overrides = {}, secret = env.STRIPE_WEBHOOK_SECRET) => {
+    const payload = JSON.stringify({
+      id: "evt_123",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          mode: "payment",
+          payment_status: "paid",
+          id: "cs_123",
+          currency: "usd",
+          amount_total: 145,
+          metadata: { thread: id },
+          ...overrides,
+        },
+      },
+    });
+    const signature = stripe.webhooks.generateTestHeaderString({
+      payload,
+      secret,
+    });
+    return handle("/api/webhook", {
+      method: "POST",
+      body: payload,
+      headers: { "Stripe-Signature": signature },
+    });
+  };
+  assert.equal((await event({}, "whsec_wrong")).status, 400);
+  assert.equal((await event({ amount_total: 10 })).status, 400);
+  assert.equal((await event({ currency: "eur" })).status, 400);
+  assert.equal((await event({ id: "cs_other" })).status, 400);
+  await event({ payment_status: "unpaid" });
+  assert.equal((await handle(path)).status, 404);
+  assert.equal((await event()).status, 200);
+  assert.equal((await event()).status, 200);
+  await Promise.all(tasks);
+  assert.equal(generations, 1);
+  const thread = await (await handle(path)).json();
+  assert.equal(thread.spent, 440);
+  assert.equal(thread.canReply, false);
+  assert.ok(!("guest" in thread) && !("checkout" in thread));
+  const login = await handle("/api/login?next=/t/" + id);
+  const params = new URL(login.headers.get("location")).searchParams;
+  assert.equal(params.get("code_challenge_method"), "S256");
+  const callback = "/api/callback?code=123&state=" + params.get("state");
+  assert.equal((await handle(callback)).status, 400);
+  const headers = { cookie: login.headers.get("set-cookie").split(";")[0] };
+  const session = await handle(callback, { headers });
+  assert.equal(session.status, 303);
+  assert.equal((await handle(callback, { headers })).status, 400);
+  const cookie = session.headers.get("set-cookie").split(";")[0];
+  const reply = await post(
+    path,
+    { version: 1, question: "Really?", model: "openai/gpt-6.3-astra" },
+    cookie,
+  );
+  assert.equal(reply.status, 200);
+  assert.equal((await reply.json()).spent, 880);
+  assert.equal(generations, 2);
+  await post("/api/logout", {}, cookie);
+  assert.equal(
+    (await post(path, { version: 2, question: "Again?" }, cookie)).status,
+    403,
+  );
+});
+
+test("hosted preview is browser-bound, expires and never calls paid services", async (t) => {
+  const env = {
+    DB: database(),
+    PUBLIC_PREVIEW: "1",
+    LIMIT: { limit: async () => ({ success: true }) },
+  };
+  t.after(() => env.DB.close());
+  const network = t.mock.method(globalThis, "fetch", async () => {
+    throw Error("unexpected network request");
+  });
+  const origin = "https://preview.example";
+  const call = (path, cookie = "", data) =>
+    worker.fetch(
+      new Request(origin + path, {
+        method: data ? "POST" : "GET",
+        headers: { cookie, origin, "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      }),
+      env,
+      {},
+    );
+  const checkout = await call("/api/checkout", "", {
+    handle: "example",
+    budget: 100,
+    prompt: "Question",
+  });
+  const cookie = checkout.headers.get("set-cookie").split(";")[0];
+  const path = (await checkout.json()).url
+    .split("?")[0]
+    .replace("/t/", "/api/threads/");
+  assert.equal((await (await call(path)).json()).canReply, false);
+  assert.equal((await call("/api/login?as=example")).status, 404);
+  const reply = { version: 1, question: "Follow up" };
+  assert.equal((await call(path, "", reply)).status, 403);
+  assert.equal((await call(path, cookie, reply)).status, 200);
+  assert.equal((await (await call(path)).json()).turns.length, 2);
+  await env.DB.prepare("UPDATE threads SET created=0").bind().run();
+  assert.equal((await call(path, cookie)).status, 404);
+  assert.equal(network.mock.callCount(), 0);
+});

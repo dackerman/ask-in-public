@@ -1,0 +1,116 @@
+import { z } from "zod";
+import { auth, previewSession, viewer } from "./auth.ts";
+import { body, Problem, requireThat } from "./lib.ts";
+import { checkout, webhook } from "./payment.ts";
+import { append, find, present } from "./threads.ts";
+
+async function route(req: Request, env: Env, ctx: ExecutionContext) {
+  const url = new URL(req.url),
+    path = url.pathname,
+    post = req.method === "POST";
+  const preview = env.PUBLIC_PREVIEW === "1";
+  const demo =
+    preview ||
+    (import.meta.env?.DEV === true &&
+      !env.ORIGIN &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
+  if (!demo) {
+    requireThat(
+      env.ORIGIN &&
+        env.STRIPE_SECRET_KEY &&
+        env.STRIPE_WEBHOOK_SECRET &&
+        env.AI &&
+        env.X_BEARER_TOKEN &&
+        env.X_CLIENT_ID &&
+        env.X_CLIENT_SECRET,
+      503,
+      "This server still needs its provider credentials.",
+    );
+    requireThat(env.ORIGIN === url.origin, 403, "Wrong origin.");
+  }
+  if (post && path === "/api/webhook" && !demo) return webhook(req, env, ctx);
+  requireThat(
+    !post || req.headers.get("Origin") === url.origin,
+    403,
+    "Cross-origin request denied.",
+  );
+  if (post || path === "/api/login") {
+    const key = req.headers.get("CF-Connecting-IP") ?? "local";
+    requireThat(
+      (await env.LIMIT.limit({ key })).success,
+      429,
+      "Too many requests. Try again in a minute.",
+    );
+  }
+  const res = preview ? undefined : await auth(req, env, demo, url);
+  if (res) return res;
+  if (post && path === "/api/checkout") return checkout(req, env, demo);
+  const user = preview ? null : await viewer(req, env, demo);
+  if (req.method === "GET" && path === "/api/me") {
+    const invitations = user
+      ? (
+          await env.DB.prepare(
+            "SELECT id,handle,prompt FROM threads WHERE guest=? AND paid IS NOT NULL AND demo=? ORDER BY paid DESC LIMIT 30",
+          )
+            .bind(user.uid, Number(demo))
+            .all()
+        ).results
+      : [];
+    return Response.json({
+      demo,
+      preview,
+      user: user?.handle ?? null,
+      invitations,
+    });
+  }
+  const id = path.match(/^\/api\/threads\/([a-f0-9-]{36})$/)?.[1];
+  if (id) {
+    const row = await find(env, id, demo);
+    const uid = preview ? (await previewSession(req)).uid : user?.uid;
+    if (post) {
+      requireThat(
+        uid === row.guest,
+        403,
+        "Only the invited account can reply.",
+      );
+      const input = z
+        .object({
+          version: z.number().int().nonnegative(),
+          question: z.string().optional(),
+        })
+        .safeParse(await body(req));
+      requireThat(input.success, 400, "Invalid reply.");
+      await append(env, row, uid, input.data.version, input.data.question);
+      return Response.json(present(await find(env, id, demo), uid));
+    }
+    if (req.method === "GET") return Response.json(present(row, uid));
+  }
+  throw new Problem(404, "Page not found.");
+}
+export default {
+  async fetch(req: Request, env, ctx) {
+    let response: Response;
+    try {
+      response = await route(req, env, ctx);
+    } catch (err) {
+      if (!(err instanceof Problem))
+        console.error({
+          event: "request_failed",
+          path: new URL(req.url).pathname,
+        });
+      response = Response.json(
+        {
+          error:
+            err instanceof Problem
+              ? err.message
+              : "Something went wrong. Please try again.",
+        },
+        { status: err instanceof Problem ? err.status : 500 },
+      );
+    }
+    response.headers.set("Cache-Control", "no-store");
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("X-Content-Type-Options", "nosniff");
+    return response;
+  },
+} satisfies ExportedHandler<Env>;

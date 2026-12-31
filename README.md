@@ -1,0 +1,119 @@
+# Clearthread
+
+A sponsor writes an opening prompt, chooses a model and a recipient on X, and prepays for a public AI conversation. The sponsor shares the link. Anyone can read, inspect the AI input or download the source. Only the invited account can send follow-ups.
+
+[Try the public preview](https://trusted-ai-answers.dack2.workers.dev) · [Review the source](https://github.com/dackerman/trusted-ai-answers)
+
+The preview uses real Cloudflare storage. X identities, payments and AI replies are simulated. Use a sample handle and public information only. The creating browser can reply through a secure cookie. Anyone with the link can read for 24 hours. Expired preview data is pruned on subsequent checkouts.
+
+## Try it locally
+
+Use Node 24 or newer and npm.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the loopback URL printed by Vite. Leave `.dev.vars` absent. Missing-secret warnings are expected in demo mode. Try an example, enter an X handle, review and create the demo thread. Select **Try as @username** to test the invited guest. This mode simulates X, Stripe and the model, including usage. D1, access checks, the budget ledger and the UI run locally. Keep the dev server on loopback.
+
+```sh
+npm test
+npm run build
+# With the dev server running, use its actual URL below.
+TEST_URL=http://127.0.0.1:5173 CHROMIUM=/usr/bin/chromium npm run test:browser
+```
+
+Alternatively install Playwright Chromium with `npx playwright install chromium` and omit CHROMIUM. Tests use a real AI SDK request builder and Stripe webhook verifier with mocked external endpoints. They do not create charges or contact X or Google.
+
+## Audit a conversation
+
+- `shared/thread.ts` builds the ordered user and assistant messages. The opening prompt is the sponsor's first user message. There is no app system instruction, saved personal context, search, retrieval, tool or hidden topic rule. Follow-ups can change the subject. Only the transcript is sent as text. Provider safeguards and model behavior still apply.
+- `worker/model.ts` is the only model adapter. It uses AI SDK generateText through Cloudflare’s createAI adapter and the Worker AI binding. Server-side model IDs and provider routes are pinned with no model fallback, tool calls or automatic retries. AI Gateway caching and gateway log collection are disabled. Each turn saves its settings, output cap, visible answer, billed tokens and cost. Request details reconstruct the AI SDK input from the public transcript. Model-internal reasoning and provider secrets are excluded. To add another provider, version its pricing, settings and usage adapter alongside the model ID. Keep existing transcripts pinned to their original model.
+- `GET /api/threads/{id}` exposes the paid transcript as JSON. The app has no edit or deletion endpoints. The public link is unlisted. Usernames in transcripts are fixed at invitation time. No X posts or messages are sent.
+- `worker/auth.ts` resolves the handle using an app bearer token **before** Checkout and authorizes by immutable X ID via OAuth 2.0 with PKCE. OAuth state is single-use and browser-bound. X access tokens are discarded after the profile lookup. The random session cookie is HttpOnly and Secure in production and expires after seven days. Sessions are hashed in D1.
+- `worker/payment.ts` matches signed Stripe events to the stored Checkout ID, paid status, mode, currency and amount. The redirect never grants credit. The first paid update kicks off the opening answer with waitUntil. If it fails or is interrupted, the invited guest can retry the original prompt after the two-minute lease expires. No question substitution at turn zero.
+- `worker/threads.ts` uses conditional SQL updates for a per-thread lease and version. The successful response, balance and transcript are committed in one update. Duplicate checkouts are separate payments. Duplicate webhook deliveries for one checkout cannot credit it twice.
+- `scripts/source.mjs` packages an explicit list of application files for `/source.zip` during npm run build and dev startup. Regenerate after edits. Never put secrets in source, Vite variables or public assets. The MIT license allows independent inspection and self-hosting. Neither the archive nor the displayed transcript attests to a running host. A hosting operator can modify code or records.
+
+## Model selection
+
+The [server allowlist](shared/models.ts) includes current flagship reasoning families and the original Gemini Neon default. This is an editorial selection, with one current version per family and no speed variants. There is no universal Opus-equivalent score. Pricing was sampled from the Cloudflare account catalog on December 30, 2026. Each turn keeps the configured route and input, cached input and output rates. All prices below are USD per million tokens.
+
+| Model            | AI Gateway route | Input | Cached | Output |
+| ---------------- | ---------------- | ----: | -----: | -----: |
+| Gemini 4 Neon    | google-ai-studio |     3 |   0.15 |     15 |
+| Gemini 4 Carbon  | google-ai-studio |     4 |    0.2 |     20 |
+| Gemini 4 Argon   | google-ai-studio |     4 |    0.2 |     20 |
+| Claude Opus 5.6  | anthropic        |     4 |    0.2 |     20 |
+| Claude Fable 5.2 | anthropic        |     8 |    0.2 |     40 |
+| GPT-6.3 Astra    | openai           |     8 |    0.4 |     40 |
+| Grok 4.7         | xai              |     2 |    0.5 |      6 |
+| Muse Wonder 1.0  | meta             |     4 |    0.2 |     20 |
+| Kimi K3.1 Pro    | moonshot         |     2 |    0.2 |     10 |
+| Qwen 3.8 Max     | alibaba          |     2 |   0.25 |      6 |
+| GLM-5.3          | blackbox         |   1.4 |   0.26 |    4.4 |
+| MiniMax M4       | minimax          |   0.8 |   0.05 |    3.1 |
+
+Select the AI model in Summary. The server validates it before checkout, records it with the invoice and rejects unsupported IDs. A follow-up can only use the model saved in D1. AI Gateway performs protocol conversion. Visible request details show the application's input to AI SDK and the provider restriction. They do not expose provider-side processing. Charging uses the published rates and returned token counts, including reported reasoning. The operator absorbs any additional charges such as cache writes.
+
+## Cost model
+
+Budgets are USD 0.10–25.00. The checkout price adds the Cloudflare 5% credit purchase fee rounded up to cents and 5¢ for hosting and X access, then grosses up for an estimated US domestic card fee of 2.9% plus 30¢. Round up to cents with a 50¢ floor. A $1 budget costs $1.45. The service amount is a flat estimate. Review actual processor terms, international fees, tax, lookup volume and hosting costs before launch. No recurring billing or automatic top-ups.
+
+The ledger uses integer microdollars. The Gemini Neon rate snapshot is $3 per million input tokens, $0.15 for cached input and $15 for output including reasoning. The full prior transcript counts toward each turn. The output cap reserves room for previous token counts, new input bytes and framing, with 256–8,192 output tokens. Debits cannot exceed the remaining budget. The operator absorbs failures and any estimate overruns. A transcript closes when the next request cannot fit or the serialized history passes 160 KB to stay below long-context tiers. Unused credit stays on the thread. There is no automated refund, transfer or dispute workflow.
+
+Review the [Cloudflare model catalog](https://developers.cloudflare.com/ai/models/) and [Unified Billing fees](https://developers.cloudflare.com/ai-gateway/features/unified-billing/), [X API prices](https://docs.x.com/x-api/getting-started/pricing), [Stripe fees](https://stripe.com/pricing) and [minimum charges](https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts) before enabling payments. Update pricing in both the UI and adapter together.
+
+## Hosted preview
+
+After creating and migrating a dedicated D1 database as described below, build with the explicit preview flag. This disables all provider integrations and login routes. Use a separate Worker for a preview if a live deployment already exists.
+
+```sh
+PUBLIC_PREVIEW=1 D1_DATABASE_ID=YOUR_DATABASE_UUID npm run build
+npx cf deploy --prebuilt --dry-run
+npx cf deploy --prebuilt
+```
+
+To test a preview you control, set `TEST_PREVIEW=1` and `TEST_URL` to the deployed HTTPS origin when running the browser test. It checks for preview mode before creating a sample thread.
+
+## Deploy on Cloudflare
+
+Use an account with Workers, static assets and D1. Stage with Stripe test credentials and separate provider projects first. Pick one canonical HTTPS origin. The Worker refuses live requests on other origins or with missing credentials. The local demo switch is compiled off in production.
+
+1. Authenticate with `npx cf auth login`. Create the database and apply the migration once per environment.
+
+   ```sh
+   npx cf d1 create --name trusted-answers
+   npx cf d1 migrations apply YOUR_DATABASE_UUID
+   ```
+
+   Supply that UUID as the production D1 binding via the build environment below. The development UUID in `cloudflare.config.ts` is only for local persistence.
+
+2. Configure a [confidential X web client](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code). Enable OAuth 2.0 read access with tweet.read and users.read, and register exactly `https://YOUR_HOST/api/callback`. Provision app access to user lookup and obtain a bearer token. Create the dedicated authenticated gateway once and load [Unified Billing credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) before taking payments. No direct model API keys or Google Cloud project are needed.
+
+   ```sh
+   npx cf ai-gateway gateways create --id trusted-ai-answers --authentication --no-byok-only --no-collect-logs --cache-ttl 0 --workers-ai-billing-mode unified --retry-max-attempts 1 --cache-invalidate-on-update --rate-limiting-interval 60 --rate-limiting-limit 60
+   ```
+
+   Keep stored provider keys off this gateway. Recheck the provider routes and rates with `npx cf ai-gateway models list --search MODEL_NAME`. Confirm available credit and test each model before enabling live checkout. The service cannot guarantee a sufficient Cloudflare balance or provider access at payment time.
+
+3. Create a [Stripe webhook](https://docs.stripe.com/checkout/fulfillment) at `https://YOUR_HOST/api/webhook` for checkout.session.completed and checkout.session.async_payment_succeeded. Use matching test or live credentials and the endpoint's signing secret. The SDK in the lockfile targets 2026-12-16.endive. Enable USD card payments.
+
+4. Copy `.dev.vars.example` to `.env.deploy` and fill all six fields. ORIGIN must include https and no trailing slash or path. Keep that file private. Review the dry run before deployment.
+
+   ```sh
+   D1_DATABASE_ID=YOUR_DATABASE_UUID npm run build
+   npx cf deploy --prebuilt --dry-run --secrets-file .env.deploy
+   npx cf deploy --prebuilt --secrets-file .env.deploy
+   ```
+
+5. Verify a complete test checkout, the webhook, the opening response, public reading in a new browser, X login, one follow-up and usage totals. Confirm that a different account cannot reply. Move to live Stripe credentials only after verifying the setup.
+
+## Operational limits
+
+Per-IP write/login rate limits are configured on the Worker. X lookups can cost money even for abandoned checkouts. Set provider spending limits and add bot controls before advertising the service. Budget caps protect a thread, not an operator's aggregate bill. Do not collect private information in prompts. Paid threads persist until the operator removes them. Abandoned checkouts older than seven days are pruned on subsequent checkouts. Before public launch, set up support, moderation, a retention and takedown policy, payment reconciliation and an explicit refund policy. Keep backups and monitor failed opening requests.
+
+## License
+
+Application source is MIT licensed. Inter and Manrope are distributed under their respective SIL Open Font Licenses in public/. Third-party packages retain their own licenses.

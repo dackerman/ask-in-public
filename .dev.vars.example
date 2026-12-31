@@ -1,0 +1,7 @@
+# Only for an integration environment. Leave .dev.vars absent for the demo.
+ORIGIN=https://your-host.example
+X_CLIENT_ID=
+X_CLIENT_SECRET=
+X_BEARER_TOKEN=
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=

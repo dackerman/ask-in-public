@@ -1,0 +1,123 @@
+// Cloudflare AI Gateway catalog, 2026-12-30. USD per million tokens.
+// A server allowlist binds model, route and price. No silent model fallback.
+export const models = [
+  {
+    id: "google/gemini-4-neon",
+    name: "Gemini 4 Neon",
+    company: "Google",
+    route: "google-ai-studio",
+    input: 3,
+    cached: 0.15,
+    output: 15,
+  },
+  {
+    id: "google/gemini-4-carbon",
+    name: "Gemini 4 Carbon",
+    company: "Google",
+    route: "google-ai-studio",
+    input: 4,
+    cached: 0.2,
+    output: 20,
+  },
+  {
+    id: "google/gemini-4-argon",
+    name: "Gemini 4 Argon",
+    company: "Google",
+    route: "google-ai-studio",
+    input: 4,
+    cached: 0.2,
+    output: 20,
+  },
+  {
+    id: "anthropic/claude-opus-5.6",
+    name: "Claude Opus 5.6",
+    company: "Anthropic",
+    route: "anthropic",
+    input: 4,
+    cached: 0.2,
+    output: 20,
+  },
+  {
+    id: "anthropic/claude-fable-5.2",
+    name: "Claude Fable 5.2",
+    company: "Anthropic",
+    route: "anthropic",
+    input: 8,
+    cached: 0.2,
+    output: 40,
+  },
+  {
+    id: "openai/gpt-6.3-astra",
+    name: "GPT-6.3 Astra",
+    company: "OpenAI",
+    route: "openai",
+    input: 8,
+    cached: 0.4,
+    output: 40,
+  },
+  {
+    id: "xai/grok-4.7",
+    name: "Grok 4.7",
+    company: "xAI",
+    route: "xai",
+    input: 2,
+    cached: 0.5,
+    output: 6,
+  },
+  {
+    id: "meta/muse-wonder-1.0",
+    name: "Muse Wonder 1.0",
+    company: "Meta",
+    route: "meta",
+    input: 4,
+    cached: 0.2,
+    output: 20,
+  },
+  {
+    id: "moonshotai/kimi-k3.1-pro",
+    name: "Kimi K3.1 Pro",
+    company: "Moonshot AI",
+    route: "moonshot",
+    input: 2,
+    cached: 0.2,
+    output: 10,
+  },
+  {
+    id: "alibaba/qwen3.8-max",
+    name: "Qwen 3.8 Max",
+    company: "Alibaba",
+    route: "alibaba",
+    input: 2,
+    cached: 0.25,
+    output: 6,
+  },
+  {
+    id: "z-ai/glm-5.3",
+    name: "GLM-5.3",
+    company: "Z.ai",
+    route: "blackbox",
+    input: 1.4,
+    cached: 0.26,
+    output: 4.4,
+  },
+  {
+    id: "minimax/m4",
+    name: "MiniMax M4",
+    company: "MiniMax",
+    route: "minimax",
+    input: 0.8,
+    cached: 0.05,
+    output: 3.1,
+  },
+] as const;
+export type Model = (typeof models)[number];
+export const defaultModel = models[0];
+export function modelById(id: string) {
+  return models.find((model) => model.id === id);
+}
+export const gateway = {
+  id: "trusted-ai-answers",
+  skipCache: true,
+  collectLog: false,
+  retries: { maxAttempts: 1 },
+} as const;

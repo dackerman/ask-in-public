@@ -1,0 +1,49 @@
+{
+  "name": "trusted-ai-answers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@ai-sdk/provider": "^4.0.43",
+    "@fontsource-variable/inter": "^6.0.2",
+    "@fontsource-variable/manrope": "^6.0.0",
+    "agents": "^0.39.0",
+    "ai": "^7.1.23",
+    "lucide-react": "^1.97.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "stripe": "^23.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
+    "@cloudflare/workers-types": "^5.20261229.1",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "cf": "^1.4.0",
+    "fflate": "^0.8.4",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "overrides": {
+    "ws": "^8.23.2"
+  },
+  "scripts": {
+    "types": "cf workers types --no-include-runtime",
+    "check": "npm run types && tsc",
+    "migrate": "cf d1 migrations apply f6daffc7-c19c-452f-8d58-5df2b192a570 --local",
+    "dev": "npm run migrate && node scripts/source.mjs && cf dev",
+    "build": "node scripts/source.mjs && npm run check && cf build",
+    "test": "node --test --test-isolation=none tests/*.test.ts tests/*.test.mjs",
+    "test:browser": "node tests/browser.mjs"
+  }
+}
